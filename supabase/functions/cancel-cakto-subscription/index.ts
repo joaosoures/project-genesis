@@ -48,11 +48,21 @@ Deno.serve(async (req) => {
       return json({ error: "A assinatura atual não pode ser cancelada." }, 400);
     }
 
-    const apiKey = Deno.env.get("CAKTO_API_KEY");
-    if (!apiKey) return json({ error: "Integração Cakto não configurada." }, 500);
+    const clientId = Deno.env.get("CLIENT_ID");
+    const clientSecret = Deno.env.get("CLIENT_SECRET");
+    if (!clientId || !clientSecret) return json({ error: "Integração Cakto não configurada." }, 500);
+    const tokenResponse = await fetch("https://api.cakto.com.br/public_api/token/", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret }),
+    });
+    const tokenResult = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok || typeof tokenResult.access_token !== "string") {
+      return json({ error: "Não foi possível autenticar na Cakto." }, 502);
+    }
     const response = await fetch(
       `https://api.cakto.com.br/public_api/subscriptions/${encodeURIComponent(subscription.cakto_subscription_id)}/cancel/`,
-      { method: "POST", headers: { Authorization: `Bearer ${apiKey}` } },
+      { method: "POST", headers: { Authorization: `Bearer ${tokenResult.access_token}` } },
     );
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
