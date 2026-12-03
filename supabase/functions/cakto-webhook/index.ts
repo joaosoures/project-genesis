@@ -24,12 +24,39 @@ const asArray = (value: unknown) => Array.isArray(value) ? value : [value];
 const amount = (value: unknown) => typeof value === "number" ? value : Number(value ?? 0);
 const identifier = (value: unknown) => typeof value === "string" || typeof value === "number" ? String(value) : "";
 
+async function getCaktoAccessToken() {
+  const clientId = Deno.env.get("CLIENT_ID");
+  const clientSecret = Deno.env.get("CLIENT_SECRET");
+  if (!clientId || !clientSecret) throw new Error("Credenciais OAuth da Cakto não configuradas.");
+  const response = await fetch("https://api.cakto.com.br/public_api/token/", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || typeof result.access_token !== "string") throw new Error("Não foi possível autenticar na API da Cakto.");
+  return result.access_token as string;
+}
+
+async function getCaktoSubscription(subscriptionId: string) {
+  try {
+    const token = await getCaktoAccessToken();
+    const response = await fetch(`https://api.cakto.com.br/public_api/subscriptions/${encodeURIComponent(subscriptionId)}/`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.json();
+  } catch (error) {
+    console.warn("[cakto-webhook] Não foi possível consultar a próxima cobrança na Cakto", { subscriptionId, error: error instanceof Error ? error.message : "unknown" });
+    return null;
+  }
+}
+
 async function cancelCaktoSubscription(subscriptionId: string) {
-  const apiKey = Deno.env.get("CAKTO_API_KEY");
-  if (!apiKey) throw new Error("Integração Cakto não configurada para cancelar a assinatura anterior.");
+  const token = await getCaktoAccessToken();
   const response = await fetch(`https://api.cakto.com.br/public_api/subscriptions/${encodeURIComponent(subscriptionId)}/cancel/`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: { Authorization: `Bearer ${token}` },
   });
   const result = await response.json().catch(() => ({}));
   const detail = String(result?.detail ?? result?.message ?? "");
@@ -51,21 +78,48 @@ Deno.serve(async (req) => {
     const signature = req.headers.get("X-Cakto-Signature") ?? "";
     if (!(await isValidSignature(rawBody, timestamp, signature, secret))) return json({ error: "Assinatura inválida" }, 401);
     const payload = JSON.parse(rawBody);
-    if (!(payload.secret === undefined || timingSafeEqual(String(payload.secret), secret))) return json({ error: "Webhook não autorizado" }, 401);
+    if (!(typeof payload.secret === "string" && timingSafeEqual(payload.secret, secret))) return json({ error: "Webhook não autorizado" }, 401);
     const event = String(payload.event ?? "").toLowerCase();
     if (event === "checkout_abandonment") return json({ ok: true, ignored: event });
 
     const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const productPlanCache = new Map<string, string | null>();
+    const lookupPlan = async (productId: string) => {
+      if (!productId) return null;
+      if (productPlanCache.has(productId)) return productPlanCache.get(productId) ?? null;
+      const response = await fetch(`https://api.cakto.com.br/public_api/products/${encodeURIComponent(productId)}/`, { headers: { Authorization: `Bearer ${await getCaktoAccessToken()}` } });
+      const product = response.ok ? await response.json().catch(() => null) : null;
+      const normalizedName = String(product?.name ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      const resolved = /\bouro\b/.test(normalizedName) ? "ouro" : /\bprata\b/.test(normalizedName) ? "prata" : null;
+      productPlanCache.set(productId, resolved);
+      return resolved;
+    };
     const records = asArray(payload.data);
+    if (event === "refund_requested") return json({ ok: true, ignored: event });
     for (const data of records) {
       if (!data || typeof data !== "object") continue;
       const record = data as Record<string, any>;
-      const eventId = `${String(record.id ?? record.refId ?? "unknown")}:${event}`;
-      const email = String(record.customer?.email ?? record.customer_email ?? "").trim().toLowerCase();
+      const eventId = `${String(record.id ?? record.refId ?? record.customerEmail ?? "unknown")}:${event}`;
+      const email = String(record.customer?.email ?? record.customer_email ?? record.customerEmail ?? "").trim().toLowerCase();
       if (!email) continue;
       const { data: profile, error: profileError } = await admin.from("profiles").select("id").ilike("email", email).maybeSingle();
       if (profileError) throw profileError;
-      if (!profile) continue;
+      if (!profile) {
+        console.warn("[cakto-webhook] Pagamento não vinculado: comprador sem conta localizada", { event, eventId });
+        continue;
+      }
+      const subscriptionObject = record.subscription && typeof record.subscription === "object" ? record.subscription : null;
+      const subscriptionId = identifier(subscriptionObject?.id ?? record.subscription_id ?? (typeof record.subscription === "string" ? record.subscription : null));
+      const customerId = identifier(record.customer?.id ?? record.customer_id);
+      let linkedSubscription: { usuario_id: string; plano: string } | null = null;
+      if (subscriptionId) {
+        const { data: matchingSubscription, error: matchingSubscriptionError } = await admin.from("assinaturas").select("usuario_id, plano").eq("cakto_subscription_id", subscriptionId).maybeSingle();
+        if (matchingSubscriptionError) throw matchingSubscriptionError;
+        if (matchingSubscription && matchingSubscription.usuario_id !== profile.id) {
+          throw new Error("A assinatura Cakto informada já está vinculada a outro usuário.");
+        }
+        if (matchingSubscription) linkedSubscription = matchingSubscription;
+      }
       const { data: adminRole, error: roleError } = await admin.from("user_roles").select("user_id").eq("user_id", profile.id).eq("role", "admin").maybeSingle();
       if (roleError) throw roleError;
       if (adminRole) {
@@ -74,19 +128,27 @@ Deno.serve(async (req) => {
         continue;
       }
 
+      const offerObject = record.offer && typeof record.offer === "object" ? record.offer : null;
+      const productObject = record.product && typeof record.product === "object" ? record.product : null;
       const planIdentifiers = [
-        identifier(record.offer?.id), identifier(record.offer?.short_id), identifier(record.product?.id),
-        identifier(record.product?.short_id), identifier(record.product_id), identifier(record.offer_id),
-        identifier(record.checkout),
+        identifier(offerObject?.id), identifier(offerObject?.short_id), identifier(productObject?.id),
+        identifier(productObject?.short_id), identifier(record.product_id), identifier(record.offer_id),
+        identifier(record.checkout), identifier(record.offer), identifier(record.product),
+        identifier(subscriptionObject?.offer), identifier(subscriptionObject?.product),
       ].filter(Boolean);
-      const offerNames = [record.offer?.name, record.product?.name].filter((value) => typeof value === "string").join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-      const plan = planIdentifiers.includes(ouroId) || /\bouro\b/.test(offerNames)
+      const offerNames = [offerObject?.name, productObject?.name, subscriptionObject?.offer_name, subscriptionObject?.product_name].filter((value) => typeof value === "string").join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      let plan = planIdentifiers.includes(ouroId) || /\bouro\b/.test(offerNames)
         ? "ouro"
         : planIdentifiers.includes(prataId) || /\bprata\b/.test(offerNames)
           ? "prata"
-          : null;
-      const subscriptionId = identifier(record.subscription?.id ?? record.subscription_id);
-      const customerId = identifier(record.customer?.id ?? record.customer_id);
+          : linkedSubscription?.plano === "ouro" || linkedSubscription?.plano === "prata"
+            ? linkedSubscription.plano
+            : null;
+      if (!plan && (event === "purchase_approved" || event.startsWith("subscription_"))) {
+        const productIdentifier = identifier(productObject?.id ?? record.product_id ?? record.product ?? subscriptionObject?.product);
+        const offerIdentifier = identifier(offerObject?.id ?? record.offer_id ?? record.checkout ?? subscriptionObject?.offer);
+        plan = await lookupPlan(productIdentifier) ?? await lookupPlan(offerIdentifier);
+      }
       const paidEvents = ["purchase_approved", "subscription_renewed", "subscription_late_recovered", "subscription_resumed"];
       const lateEvents = ["subscription_late", "subscription_renewal_refused", "subscription_paused"];
       const canceledEvents = ["subscription_canceled", "refund", "chargeback"];
@@ -94,30 +156,96 @@ Deno.serve(async (req) => {
       const { data: existingEvent, error: existingEventError } = await admin.from("cakto_webhook_events").select("event_id").eq("event_id", eventId).maybeSingle();
       if (existingEventError) throw existingEventError;
       if (existingEvent) {
-        if (!paidEvents.includes(event) || !plan) continue;
-        const { data: appliedSubscription, error: appliedSubscriptionError } = await admin.from("assinaturas").select("cakto_subscription_id, plano, status").eq("usuario_id", profile.id).maybeSingle();
-        if (appliedSubscriptionError) throw appliedSubscriptionError;
-        if (appliedSubscription?.status === "ativo" && appliedSubscription.plano === plan && (!subscriptionId || appliedSubscription.cakto_subscription_id === subscriptionId)) continue;
+        if (!paidEvents.includes(event) && !lateEvents.includes(event) && !canceledEvents.includes(event) && event !== "subscription_created") continue;
+        if (paidEvents.includes(event) && (!plan || (event === "purchase_approved" && !subscriptionId))) continue;
+        if (event === "subscription_created" && !plan) continue;
+        if (subscriptionId) {
+          const { data: appliedSubscription, error: appliedSubscriptionError } = await admin.from("assinaturas").select("cakto_subscription_id, plano, status, proxima_renovacao, data_ultima_cobranca").eq("usuario_id", profile.id).maybeSingle();
+          if (appliedSubscriptionError) throw appliedSubscriptionError;
+          const expectedStatus = lateEvents.includes(event) ? "inadimplente" : canceledEvents.includes(event) ? "cancelado" : "ativo";
+          const currentPeriodPaid = Boolean(appliedSubscription?.proxima_renovacao && new Date(appliedSubscription.proxima_renovacao).getTime() > Date.now());
+          const alreadyRenewed = event === "subscription_renewed" && appliedSubscription?.cakto_subscription_id === subscriptionId && appliedSubscription.status === "ativo" && currentPeriodPaid && appliedSubscription.data_ultima_cobranca && new Date(appliedSubscription.data_ultima_cobranca).getTime() >= new Date(record.createdAt ?? 0).getTime();
+          if (event !== "subscription_created" && (alreadyRenewed || (appliedSubscription?.cakto_subscription_id === subscriptionId && appliedSubscription?.status === expectedStatus && (!plan || appliedSubscription.plano === plan || canceledEvents.includes(event) || lateEvents.includes(event))))) continue;
+        } else if (event !== "purchase_approved") continue;
       }
 
       if (canceledEvents.includes(event)) {
-        const { error } = await admin.from("assinaturas").update({ plano: "gratis", status: "cancelado", cancel_at_period_end: false, data_congelamento: new Date().toISOString(), data_inadimplencia: event === "subscription_canceled" ? null : new Date().toISOString() }).eq("usuario_id", profile.id);
-        if (error) throw error;
+        if (event === "subscription_canceled") {
+          const { data: currentSubscription, error: currentSubscriptionError } = await admin.from("assinaturas").select("proxima_renovacao").eq("usuario_id", profile.id).eq("cakto_subscription_id", subscriptionId).maybeSingle();
+          if (currentSubscriptionError) throw currentSubscriptionError;
+          const canceledAt = new Date().toISOString();
+          const { error } = await admin.from("assinaturas").update({ status: "cancelado", cancel_at_period_end: false, data_congelamento: currentSubscription?.proxima_renovacao && new Date(currentSubscription.proxima_renovacao).getTime() > Date.now() ? null : canceledAt, excluir_dados_em: currentSubscription?.proxima_renovacao && new Date(currentSubscription.proxima_renovacao).getTime() > Date.now() ? null : new Date(Date.now() + 60 * 86400000).toISOString(), data_inadimplencia: null }).eq("usuario_id", profile.id).eq("cakto_subscription_id", subscriptionId);
+          if (error) throw error;
+        } else {
+          const orderSubscriptionId = identifier(subscriptionObject?.id ?? record.subscription_id);
+          const { data: currentSubscription, error: currentSubscriptionError } = await admin.from("assinaturas").select("cakto_subscription_id, proxima_renovacao").eq("usuario_id", profile.id).maybeSingle();
+          if (currentSubscriptionError) throw currentSubscriptionError;
+          if (currentSubscription?.cakto_subscription_id && (!orderSubscriptionId || currentSubscription.cakto_subscription_id === orderSubscriptionId)) {
+            const isRefundOrChargeback = event === "refund" || event === "chargeback";
+            const periodStillPaid = !isRefundOrChargeback && currentSubscription.proxima_renovacao && new Date(currentSubscription.proxima_renovacao).getTime() > Date.now();
+            if (!periodStillPaid) {
+              const canceledAt = new Date().toISOString();
+              const { error } = await admin.from("assinaturas").update({ plano: "gratis", status: "cancelado", cancel_at_period_end: false, data_congelamento: canceledAt, excluir_dados_em: new Date(Date.now() + 60 * 86400000).toISOString(), data_inadimplencia: canceledAt, proxima_renovacao: canceledAt }).eq("usuario_id", profile.id).eq("cakto_subscription_id", currentSubscription.cakto_subscription_id);
+              if (error) throw error;
+            }
+          }
+        }
       } else if (lateEvents.includes(event)) {
-        const { error } = await admin.from("assinaturas").update({ status: "inadimplente", data_inadimplencia: record.createdAt ?? new Date().toISOString(), cakto_subscription_id: subscriptionId || null, cakto_customer_id: customerId || null }).eq("usuario_id", profile.id);
+        const caktoSubscription = subscriptionId ? await getCaktoSubscription(subscriptionId) : null;
+        const renewalDate = identifier(caktoSubscription?.next_payment_date ?? subscriptionObject?.next_payment_date) || null;
+        const lateSince = record.createdAt ?? new Date().toISOString();
+        const frozenAt = new Date().toISOString();
+        const { error } = await admin.from("assinaturas").update({ status: "inadimplente", data_inadimplencia: lateSince, data_congelamento: frozenAt, excluir_dados_em: new Date(Date.now() + 60 * 86400000).toISOString(), cakto_subscription_id: subscriptionId || null, cakto_customer_id: customerId || null, proxima_renovacao: renewalDate }).eq("usuario_id", profile.id).eq("cakto_subscription_id", subscriptionId || "__no_matching_subscription__");
         if (error) throw error;
+      } else if (event === "subscription_created") {
+        if (plan && subscriptionId) {
+          const caktoSubscription = await getCaktoSubscription(subscriptionId);
+          const currentRenewal = identifier(caktoSubscription?.next_payment_date ?? subscriptionObject?.next_payment_date) || null;
+          if (caktoSubscription?.status && ["active", "late", "trial"].includes(String(caktoSubscription.status))) {
+            const { error } = await admin.from("assinaturas").update({ plano: plan, status: caktoSubscription.status === "late" ? "inadimplente" : "ativo", cakto_subscription_id: subscriptionId, cakto_customer_id: customerId || null, metodo_pagamento: record.paymentMethod ?? "hosted_checkout", proxima_renovacao: currentRenewal, data_inadimplencia: caktoSubscription.status === "late" ? new Date().toISOString() : null, data_congelamento: caktoSubscription.status === "late" ? new Date().toISOString() : null, excluir_dados_em: null, dias_inadimplente: 0, cancel_at_period_end: false }).eq("usuario_id", profile.id);
+            if (error) throw error;
+            const { error: profileUpdateError } = await admin.from("profiles").update({ plan_type: plan }).eq("id", profile.id);
+            if (profileUpdateError) throw profileUpdateError;
+          } else {
+            const { error } = await admin.from("assinaturas").update({ cakto_subscription_id: subscriptionId, cakto_customer_id: customerId || null, proxima_renovacao: currentRenewal }).eq("usuario_id", profile.id);
+            if (error) throw error;
+          }
+        }
       } else if (paidEvents.includes(event) && plan) {
-        const { data: currentSubscription, error: currentSubscriptionError } = await admin.from("assinaturas").select("cakto_subscription_id, plano, status, data_inicio_plano").eq("usuario_id", profile.id).maybeSingle();
+        const { data: currentSubscription, error: currentSubscriptionError } = await admin.from("assinaturas").select("cakto_subscription_id, plano, status, data_inicio_plano, proxima_renovacao").eq("usuario_id", profile.id).maybeSingle();
         if (currentSubscriptionError) throw currentSubscriptionError;
         const previousSubscriptionId = identifier(currentSubscription?.cakto_subscription_id);
         const isPlanChange = Boolean(previousSubscriptionId && subscriptionId && previousSubscriptionId !== subscriptionId && currentSubscription?.plano !== plan);
 
+        if ((event === "subscription_renewed" || event === "subscription_late_recovered") && previousSubscriptionId && subscriptionId && previousSubscriptionId !== subscriptionId && !isPlanChange) {
+          const caktoSubscription = await getCaktoSubscription(subscriptionId);
+          const renewalDate = identifier(caktoSubscription?.next_payment_date ?? subscriptionObject?.next_payment_date) || null;
+          const { error: renewalError } = await admin.from("assinaturas").update({ status: "ativo", cakto_subscription_id: subscriptionId, cakto_customer_id: customerId || null, data_ultima_cobranca: record.paidAt ?? new Date().toISOString(), proxima_renovacao: renewalDate, data_congelamento: null, excluir_dados_em: null, data_inadimplencia: null, dias_inadimplente: 0 }).eq("usuario_id", profile.id).eq("cakto_subscription_id", previousSubscriptionId);
+          if (renewalError) throw renewalError;
+          const paidAt = record.paidAt ?? new Date().toISOString();
+          const { data: existingPayment, error: existingPaymentError } = await admin.from("pagamentos").select("id").eq("usuario_id", profile.id).eq("plano", plan).eq("status", "pago").eq("data_pagamento", paidAt).maybeSingle();
+          if (existingPaymentError) throw existingPaymentError;
+          if (!existingPayment) {
+            const { error: paymentError } = await admin.from("pagamentos").insert({ usuario_id: profile.id, valor: amount(record.amount ?? record.baseAmount), plano: plan, status: "pago", metodo: record.paymentMethod ?? "hosted_checkout", data_pagamento: paidAt });
+            if (paymentError) throw paymentError;
+          }
+          const { error: eventError } = await admin.from("cakto_webhook_events").insert({ event_id: eventId, event_name: event, payload });
+          if (eventError && eventError.code !== "23505") throw eventError;
+          continue;
+        }
+
         if (isPlanChange) await cancelCaktoSubscription(previousSubscriptionId);
 
+        const caktoSubscription = subscriptionId ? await getCaktoSubscription(subscriptionId) : null;
+        if (event !== "purchase_approved" && caktoSubscription?.status && !["active", "late", "trial"].includes(String(caktoSubscription.status))) {
+          const { error: eventError } = await admin.from("cakto_webhook_events").insert({ event_id: eventId, event_name: event, payload });
+          if (eventError && eventError.code !== "23505") throw eventError;
+          continue;
+        }
         const paidAt = record.paidAt ?? new Date().toISOString();
-        const monthlyValue = amount(record.subscription?.amount ?? record.offer?.price ?? record.baseAmount ?? record.amount);
+        const monthlyValue = amount(subscriptionObject?.amount ?? offerObject?.price ?? record.baseAmount ?? record.amount);
         const paymentValue = amount(record.amount ?? record.baseAmount ?? monthlyValue);
-        const { error: subscriptionError } = await admin.from("assinaturas").upsert({ usuario_id: profile.id, plano: plan, status: "ativo", cakto_subscription_id: subscriptionId || null, cakto_customer_id: customerId || null, metodo_pagamento: record.paymentMethod ?? "hosted_checkout", proxima_renovacao: record.subscription?.next_payment_date ?? record.due_date ?? null, data_ultima_cobranca: paidAt, data_inicio_plano: currentSubscription?.plano === plan && currentSubscription?.data_inicio_plano ? currentSubscription.data_inicio_plano : paidAt, valor_mensal: monthlyValue, cancel_at_period_end: false, data_congelamento: null, excluir_dados_em: null, data_inadimplencia: null, dias_inadimplente: 0 }, { onConflict: "usuario_id" });
+        const { error: subscriptionError } = await admin.from("assinaturas").upsert({ usuario_id: profile.id, plano: plan, status: "ativo", cakto_subscription_id: subscriptionId || null, cakto_customer_id: customerId || null, metodo_pagamento: record.paymentMethod ?? "hosted_checkout", proxima_renovacao: subscriptionObject?.next_payment_date ?? caktoSubscription?.next_payment_date ?? record.due_date ?? null, data_ultima_cobranca: paidAt, data_inicio_plano: currentSubscription?.plano === plan && currentSubscription?.data_inicio_plano ? currentSubscription.data_inicio_plano : paidAt, valor_mensal: monthlyValue, cancel_at_period_end: false, data_congelamento: null, excluir_dados_em: null, data_inadimplencia: null, dias_inadimplente: 0 }, { onConflict: "usuario_id" });
         if (subscriptionError) throw subscriptionError;
         const { error: profileUpdateError } = await admin.from("profiles").update({ plan_type: plan }).eq("id", profile.id);
         if (profileUpdateError) throw profileUpdateError;
