@@ -36,7 +36,7 @@ Deno.serve(async (req) => {
     );
     const { data: subscription, error: subscriptionError } = await admin
       .from("assinaturas")
-      .select("cakto_subscription_id, status, plano")
+      .select("cakto_subscription_id, status, plano, proxima_renovacao")
       .eq("usuario_id", userId)
       .maybeSingle();
 
@@ -69,11 +69,24 @@ Deno.serve(async (req) => {
       return json({ error: result?.detail ?? result?.message ?? "A Cakto não permitiu o cancelamento." }, response.status);
     }
 
+    const periodStillPaid = Boolean(subscription.proxima_renovacao && new Date(subscription.proxima_renovacao).getTime() > Date.now());
+    const canceledAt = new Date().toISOString();
     const { error: updateError } = await admin
       .from("assinaturas")
-      .update({ plano: "gratis", status: "cancelado", cancel_at_period_end: false })
-      .eq("usuario_id", userId);
+      .update({
+        status: "cancelado",
+        cancel_at_period_end: periodStillPaid,
+        data_congelamento: periodStillPaid ? null : canceledAt,
+        excluir_dados_em: periodStillPaid ? null : new Date(Date.now() + 60 * 86400000).toISOString(),
+        data_inadimplencia: null,
+      })
+      .eq("usuario_id", userId)
+      .eq("cakto_subscription_id", subscription.cakto_subscription_id);
     if (updateError) throw updateError;
+    if (!periodStillPaid) {
+      const { error: profileUpdateError } = await admin.from("profiles").update({ plan_type: "gratis" }).eq("id", userId);
+      if (profileUpdateError) throw profileUpdateError;
+    }
 
     return json({ ok: true, detail: result?.detail ?? "Assinatura cancelada com sucesso." });
   } catch (error) {
