@@ -19,6 +19,7 @@ import {
 import { ArrowUp, Check, ChevronDown, ChevronUp, ImageOff, Maximize2, Mic, Minimize2, Pause, Play, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { TutorContext, TutorStatus, useTutorSession, type VoiceStyle } from "@/lib/tutor/useTutorSession";
+import type { MedicalImage } from "@/lib/tutor/medicalImage";
 import { TutorGlyph } from "./TutorGlyph";
 import { useRipple } from "./useRipple";
 import "./tutor.css";
@@ -503,26 +504,9 @@ export default function TutorVoz({
                           <ImageOff className="h-3.5 w-3.5" /> Não encontrei uma boa imagem para isso
                         </motion.span>
                       )}
-                      {message.images.map((img) => (
-                        <motion.button
-                          key={img.full}
-                          type="button"
-                          layoutId={`tutor-img-${img.full}`}
-                          onClick={() => setZoomUrl(img.full)}
-                          initial={{ opacity: 0, scale: 0.96 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          transition={calm ? calmTween : softSpring}
-                          style={{ borderRadius: 18 }}
-                          className="group max-w-[88%] overflow-hidden bg-white shadow-neu-out-sm"
-                          aria-label={`Ampliar imagem: ${img.title}`}
-                        >
-                          <img src={img.thumb} alt={img.title} loading="lazy" className="max-h-48 w-full bg-white object-contain p-2" />
-                          <span className="flex items-center justify-between gap-2 px-3 pb-2 text-[11px] text-muted-foreground">
-                            <span className="truncate">{img.title}</span>
-                            <Maximize2 className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
-                          </span>
-                        </motion.button>
-                      ))}
+                      {message.images.length > 0 && (
+                        <ImageGallery images={message.images} calm={calm} onOpen={setZoomUrl} />
+                      )}
                     </motion.div>
                   );
                 })}
@@ -1178,5 +1162,58 @@ function VoiceMenu({
         })}
       </div>
     </motion.div>
+  );
+}
+
+/** Até 3 imagens: a primeira em destaque, as outras em miniatura. Clique amplia. */
+function ImageGallery({ images, calm, onOpen }: { images: MedicalImage[]; calm: boolean; onOpen: (url: string) => void }) {
+  const [main, ...rest] = images;
+  return (
+    <motion.div
+      initial="hidden"
+      animate="show"
+      variants={{ show: { transition: { staggerChildren: calm ? 0 : 0.07 } } }}
+      className="flex w-full max-w-[92%] flex-col gap-2"
+    >
+      <GalleryTile image={main} calm={calm} onOpen={onOpen} large />
+      {rest.length > 0 && (
+        <div className="grid grid-cols-2 gap-2">
+          {rest.map((img) => <GalleryTile key={img.full} image={img} calm={calm} onOpen={onOpen} />)}
+        </div>
+      )}
+    </motion.div>
+  );
+}
+
+function GalleryTile({ image, calm, onOpen, large }: { image: MedicalImage; calm: boolean; onOpen: (url: string) => void; large?: boolean }) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <motion.button
+      type="button"
+      layoutId={`tutor-img-${image.full}`}
+      variants={{ hidden: { opacity: 0, scale: 0.96 }, show: { opacity: 1, scale: 1, transition: calm ? calmTween : softSpring } }}
+      onClick={() => onOpen(image.full)}
+      whileHover={calm ? undefined : { y: -2 }}
+      style={{ borderRadius: 18 }}
+      className="group relative overflow-hidden bg-white text-left shadow-neu-out-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]"
+      aria-label={`Ampliar imagem: ${image.title}`}
+    >
+      {!loaded && <span aria-hidden className="absolute inset-0 bg-[hsl(var(--muted)/0.7)]"><span className="tutor-shimmer absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/60 to-transparent" /></span>}
+      <img
+        src={image.thumb}
+        alt={image.title}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={cn("w-full bg-white object-contain p-2 transition-opacity duration-300", large ? "h-48" : "h-24", loaded ? "opacity-100" : "opacity-0")}
+      />
+      <span className="flex items-center justify-between gap-2 px-3 pb-2 text-[11px] text-muted-foreground">
+        <span className="min-w-0 truncate">{large ? image.title : image.source}</span>
+        {large && <span className="shrink-0 text-[10px] uppercase tracking-wide opacity-70">{image.source}</span>}
+      </span>
+    </motion.button>
   );
 }

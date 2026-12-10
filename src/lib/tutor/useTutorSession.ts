@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { AudioQueue, type SpeechResult } from "./audioQueue";
 import { cleanForDisplay, extractImageQueries, takeSentences } from "./sentenceChunker";
-import { MedicalImage, searchMedicalImage } from "./medicalImage";
+import { MedicalImage, searchMedicalImages } from "./medicalImage";
 import { mark, report, resetMarks } from "./perf";
 import { createLimiter } from "./ttsLimiter";
 
@@ -261,9 +261,9 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
 
   const attachImage = (botId: string, query: string, signal: AbortSignal) => {
     patchMessage(botId, (message) => ({ ...message, imageState: "loading" }));
-    searchMedicalImage(query, signal).then((img) => {
-      patchMessage(botId, (message) => img
-        ? { ...message, images: [...message.images, img], imageState: undefined }
+    searchMedicalImages(query, signal, 3).then((imgs) => {
+      patchMessage(botId, (message) => imgs.length
+        ? { ...message, images: [...message.images, ...imgs].slice(0, 3), imageState: undefined }
         : { ...message, imageState: message.images.length ? undefined : "none" });
     }).catch(() => {
       if (!signal.aborted) patchMessage(botId, (message) => ({ ...message, imageState: message.images.length ? undefined : "none" }));
