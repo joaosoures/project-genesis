@@ -4,39 +4,42 @@ import { corsHeaders, json, MODELS, requireUser } from "../_shared/tutorCommon.t
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // ~10 MB cobre bem uma pergunta falada
 
 serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return json({ error: "Método não permitido" }, 405);
+  const t0 = Date.now();
+  try {
+    if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+    if (req.method !== "POST") return json({ error: "Método não permitido" }, 405);
 
-  const denied = await requireUser(req);
-  if (denied) return denied;
+    const denied = await requireUser(req);
+    if (denied) return denied;
 
-  const form = await req.formData().catch(() => null);
-  const audio = form?.get("audio");
-  if (!(audio instanceof File)) return json({ error: "Envie o áudio no campo 'audio'." }, 400);
-  if (audio.size === 0) return json({ error: "Áudio vazio." }, 400);
-  if (audio.size > MAX_AUDIO_BYTES) return json({ error: "Áudio muito longo." }, 413);
+    const form = await req.formData().catch(() => null);
+    const audio = form?.get("audio");
+    if (!(audio instanceof File)) return json({ error: "Envie o áudio no campo 'audio'." }, 400);
+    if (audio.size === 0) return json({ error: "Áudio vazio." }, 400);
+    if (audio.size > MAX_AUDIO_BYTES) return json({ error: "Áudio muito longo." }, 413);
 
-  const key = Deno.env.get("ADM_OQIA_KEY")?.trim();
-  if (!key) return json({ error: "Transcrição indisponível.", code: "AI_KEY_MISSING" }, 503);
+    const key = Deno.env.get("ADM_OQIA_KEY")?.trim();
+    if (!key) return json({ error: "Transcrição indisponível.", code: "AI_KEY_MISSING" }, 503);
 
-  const out = new FormData();
-  out.append("file", audio, "fala.webm");
-  out.append("model", MODELS.stt);
-  out.append("response_format", "json");
+    const out = new FormData();
+    out.append("file", audio, "fala.webm");
+    out.append("model", MODELS.stt);
+    out.append("response_format", "json");
 
-  // Transcrição pela OpenRouter (POST /audio/transcriptions)
-  const res = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${key}`, "X-Title": "OQ Falta - Tutor de Voz" },
-    body: out,
-  });
+    const res = await fetch("https://openrouter.ai/api/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${key}`, "X-Title": "OQ Falta - Tutor de Voz" },
+      body: out,
+    });
 
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    console.error("[tutor-stt] falha OpenRouter", res.status, detail.slice(0, 300));
-    return json({ error: "Não consegui entender o áudio.", code: "STT_FAILED" }, 502);
+    if (!res.ok) {
+      console.error("[tutor-stt] falha OpenRouter", res.status);
+      return json({ error: "Não consegui entender o áudio.", code: "STT_FAILED" }, 502);
+    }
+
+    const data = await res.json();
+    return json({ text: String(data?.text ?? "").trim() });
+  } finally {
+    console.log(`[tutor-stt] ms=${Date.now() - t0}`);
   }
-
-  const data = await res.json();
-  return json({ text: String(data?.text ?? "").trim() });
 });

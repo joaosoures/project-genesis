@@ -6,3 +6,11 @@ verify_jwt = false
 [functions.create-checkout]
 verify_jwt = false
 
+[functions.tutor-chat]
+verify_jwt = true
+
+[functions.tutor-stt]
+verify_jwt = true
+
+[functions.tutor-tts]
+verify_jwt = true
