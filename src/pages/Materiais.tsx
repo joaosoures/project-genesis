@@ -1,6 +1,8 @@
 import { useEffect, useState, useMemo, useRef, useCallback, lazy, Suspense, memo } from "react";
 const SimuladoPlayer = lazy(() => import("@/components/simulados/SimuladoPlayer"));
 const TutorVoz = lazy(() => import("@/components/tutor/TutorVoz"));
+import TutorTrigger from "@/components/tutor/TutorTrigger";
+import type { TutorStatus } from "@/lib/tutor/useTutorSession";
 
 
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
@@ -267,6 +269,8 @@ export default function Materiais() {
   const [htmlReaderScrollTop, setHtmlReaderScrollTop] = useState(0);
   const [summaryHtml, setSummaryHtml] = useState("");
   const [tutorCtx, setTutorCtx] = useState<TutorReadingContext>({});
+  const [tutorOpen, setTutorOpen] = useState(false);
+  const [tutorStatus, setTutorStatus] = useState<TutorStatus>("idle");
 
   const summaryText = useMemo(
     () => (summaryHtml ? sanitizeHtmlToCleanText(summaryHtml) : ""),
@@ -283,6 +287,8 @@ export default function Materiais() {
   useEffect(() => {
     setSummaryHtml("");
     setTutorCtx({});
+    setTutorOpen(false);
+    setTutorStatus("idle");
   }, [previewMaterial?.id]);
 
   // Notes state
@@ -1384,6 +1390,9 @@ export default function Materiais() {
                   summaryText={summaryText}
                   section={tutorCtx.section ?? ""}
                   selection={tutorCtx.selection ?? ""}
+                  open={tutorOpen}
+                  onOpenChange={setTutorOpen}
+                  onStatusChange={setTutorStatus}
                 />
               </Suspense>
             )}
@@ -1440,6 +1449,13 @@ export default function Materiais() {
                         {playbackSpeed}x
                       </Button>
                     </div>
+                  )}
+                  {previewMaterial?.resumo_html_url && summaryText && (
+                    <TutorTrigger
+                      open={tutorOpen}
+                      status={tutorStatus}
+                      onToggle={() => setTutorOpen((value) => !value)}
+                    />
                   )}
                   <Button
                     className="relative h-12 rounded-full bg-card px-4 text-card-foreground shadow-xl hover:bg-card/90 sm:h-14 sm:px-5"
