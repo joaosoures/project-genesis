@@ -7,6 +7,7 @@ export interface AudioQueueOptions {
   signal: AbortSignal;
   enabled: () => boolean;
   fetchSpeech: (text: string, stream: boolean) => Promise<SpeechResult>;
+  onAudioElement?: (audio: HTMLAudioElement) => void;
   onPlaying?: () => void;
   onIdle?: () => void;
 }
@@ -81,6 +82,7 @@ export class AudioQueue {
     const url = URL.createObjectURL(mediaSource);
     const audio = new Audio(url);
     this.current = audio;
+    this.opts.onAudioElement?.(audio);
     try {
       await new Promise<void>((resolve, reject) => {
         let streamDone = false;
@@ -123,6 +125,7 @@ export class AudioQueue {
     return new Promise<void>((resolve) => {
       const audio = new Audio(url);
       this.current = audio;
+      this.opts.onAudioElement?.(audio);
       const done = () => {
         if (revoke) URL.revokeObjectURL(url);
         if (this.current === audio) this.current = null;

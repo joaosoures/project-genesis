@@ -12,6 +12,8 @@ export interface TutorMessage {
   role: "user" | "assistant";
   text: string;
   images: MedicalImage[];
+  chunks?: string[];
+  streaming?: boolean;
 }
 
 export interface TutorContext {
@@ -226,7 +228,7 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
     const botId = uid();
     updateMessages((list) => [...list,
       { id: uid(), role: "user", text: userText, images: [] },
-      { id: botId, role: "assistant", text: "", images: [] },
+      { id: botId, role: "assistant", text: "", images: [], chunks: [], streaming: true },
     ]);
     historyRef.current = [...historyRef.current, { role: "user" as const, content: userText }].slice(-MAX_HISTORY);
     conversations.set(materialId, { messages: conversations.get(materialId)?.messages ?? messages, history: historyRef.current });
@@ -234,10 +236,25 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
     resetMarks();
     const controller = new AbortController();
     abortRef.current = controller;
+    const audioContext = audioCtxRef.current;
     const queue = new AudioQueue({
       signal: controller.signal,
       enabled: () => getContext().voiceOn,
       fetchSpeech: fetchSpeech(controller.signal),
+      onAudioElement: (audio) => {
+        if (!audioContext || audio.dataset.tutorAnalyzed) return;
+        try {
+          const source = audioContext.createMediaElementSource(audio);
+          const analyser = audioContext.createAnalyser();
+          analyser.fftSize = 128;
+          source.connect(analyser);
+          analyser.connect(audioContext.destination);
+          audio.dataset.tutorAnalyzed = "true";
+          analyserRef.current = analyser;
+        } catch {
+          analyserRef.current = null;
+        }
+      },
       onPlaying: () => { if (!performance.getEntriesByName("tutor:first_audio", "mark").length) mark("first_audio"); setStatus("speaking"); },
       onIdle: () => { if (!controller.signal.aborted) { setStatus("idle"); report(); } },
     });
@@ -246,6 +263,7 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
 
     let full = "";
     let pending = "";
+    let displayRemainder = "";
     let firstToken = true;
     let firstSentence = true;
     const imagesRequested = new Set<string>();
@@ -278,7 +296,10 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
           if (firstToken) { mark("first_token"); firstToken = false; }
           full += delta;
           pending += delta;
-          patchMessage(botId, (message) => ({ ...message, text: cleanForDisplay(full) }));
+          const displayText = cleanForDisplay(full);
+          const visiblePart = displayText.startsWith(displayRemainder) ? displayText.slice(displayRemainder.length) : displayText;
+          displayRemainder = displayText;
+          if (visiblePart) patchMessage(botId, (message) => ({ ...message, text: displayText, chunks: visiblePart === displayText ? [displayText] : [...(message.chunks ?? []), visiblePart] }));
           const chunk = takeSentences(pending, firstSentence);
           pending = chunk.rest;
           if (chunk.sentences.length) {
@@ -293,10 +314,12 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
       const tail = takeSentences(pending, firstSentence, true);
       if (tail.sentences.length && firstSentence) mark("first_sentence");
       tail.sentences.forEach((sentence) => queue.enqueue(sentence));
+      patchMessage(botId, (message) => ({ ...message, streaming: false }));
       historyRef.current = [...historyRef.current, { role: "assistant" as const, content: full }].slice(-MAX_HISTORY);
       conversations.set(materialId, { messages: conversations.get(materialId)?.messages ?? messages, history: historyRef.current });
       queue.finish();
     } catch (e) {
+      patchMessage(botId, (message) => ({ ...message, streaming: false }));
       if (controller.signal.aborted) return;
       setError(e instanceof Error ? e.message : "Algo deu errado.");
       setStatus("idle");
