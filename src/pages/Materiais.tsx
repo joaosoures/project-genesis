@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useRef, useCallback, lazy, Suspense, memo } from "react";
 const SimuladoPlayer = lazy(() => import("@/components/simulados/SimuladoPlayer"));
+const TutorVoz = lazy(() => import("@/components/tutor/TutorVoz"));
 
 
 import { Link, useSearchParams, useNavigate } from "react-router-dom";
@@ -72,7 +73,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import MaterialPdfViewer from "@/components/MaterialPdfViewer";
-import ResumoHtmlViewer from "@/components/ResumoHtmlViewer";
+import ResumoHtmlViewer, { type TutorReadingContext } from "@/components/ResumoHtmlViewer";
+import { sanitizeHtmlToCleanText } from "@/lib/sanitizeHtmlToCleanText";
 import { compareMaterialsByOrder } from "@/lib/materialOrder";
 
 
@@ -263,6 +265,25 @@ export default function Materiais() {
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const [htmlReaderScrollTop, setHtmlReaderScrollTop] = useState(0);
+  const [summaryHtml, setSummaryHtml] = useState("");
+  const [tutorCtx, setTutorCtx] = useState<TutorReadingContext>({});
+
+  const summaryText = useMemo(
+    () => (summaryHtml ? sanitizeHtmlToCleanText(summaryHtml) : ""),
+    [summaryHtml],
+  );
+
+  const handleTutorContext = useCallback((ctx: TutorReadingContext) => {
+    setTutorCtx((prev) => ({
+      section: ctx.section ?? prev.section,
+      selection: ctx.selection ?? prev.selection,
+    }));
+  }, []);
+
+  useEffect(() => {
+    setSummaryHtml("");
+    setTutorCtx({});
+  }, [previewMaterial?.id]);
 
   // Notes state
   const [noteContent, setNoteContent] = useState("");
@@ -1345,6 +1366,8 @@ export default function Materiais() {
                 title={previewMaterial.nome}
                 className="min-h-0 flex-1"
                 onScrollChange={setHtmlReaderScrollTop}
+                onHtmlLoaded={setSummaryHtml}
+                onTutorContext={handleTutorContext}
               />
             ) : (
               <MaterialPdfViewer
@@ -1353,6 +1376,16 @@ export default function Materiais() {
                 materialId={previewMaterial.id}
               />
             ))}
+            {isHtmlPreview && previewMaterial?.resumo_html_url && summaryText && (
+              <Suspense fallback={null}>
+                <TutorVoz
+                  key={previewMaterial.id}
+                  summaryText={summaryText}
+                  section={tutorCtx.section ?? ""}
+                  selection={tutorCtx.selection ?? ""}
+                />
+              </Suspense>
+            )}
 
             {/* Ícones Flutuantes no Canto Inferior */}
             {!isHtmlPreview && <div className="absolute bottom-8 right-8 z-30 flex flex-col items-end gap-3">
