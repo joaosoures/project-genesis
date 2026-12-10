@@ -1,11 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
+import { TUTOR_TRACKER_SCRIPT } from "@/lib/tutor/sectionTracker";
+
+export interface TutorReadingContext {
+  section?: string;
+  selection?: string;
+}
 
 interface ResumoHtmlViewerProps {
   url: string;
   title: string;
   className?: string;
   onScrollChange?: (scrollTop: number) => void;
+  /** NOVO: recebe o HTML bruto do resumo assim que carregar (para o tutor). */
+  onHtmlLoaded?: (html: string) => void;
+  /** NOVO: seção em foco e trecho selecionado, enviados pelo iframe. */
+  onTutorContext?: (ctx: TutorReadingContext) => void;
 }
 
 function prepareHtmlDocument(html: string) {
@@ -74,20 +84,34 @@ function prepareHtmlDocument(html: string) {
     })();
   </script>`;
 
+  // Scripts do leitor de links + rastreador do tutor de voz
+  const injected = `${linkBehaviorScript}${TUTOR_TRACKER_SCRIPT}`;
+
   if (/<\/body\s*>/i.test(document)) {
-    return document.replace(/<\/body\s*>/i, `${linkBehaviorScript}</body>`);
+    return document.replace(/<\/body\s*>/i, `${injected}</body>`);
   }
   if (/<\/html\s*>/i.test(document)) {
-    return document.replace(/<\/html\s*>/i, `<body>${linkBehaviorScript}</body></html>`);
+    return document.replace(/<\/html\s*>/i, `<body>${injected}</body></html>`);
   }
-  return `${document}<body>${linkBehaviorScript}</body>`;
+  return `${document}<body>${injected}</body>`;
 }
 
-export default function ResumoHtmlViewer({ url, title, className = "", onScrollChange }: ResumoHtmlViewerProps) {
+export default function ResumoHtmlViewer({
+  url,
+  title,
+  className = "",
+  onScrollChange,
+  onHtmlLoaded,
+  onTutorContext,
+}: ResumoHtmlViewerProps) {
   const [htmlDocument, setHtmlDocument] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  // Refs evitam refazer o fetch quando os callbacks mudam de identidade
+  const onHtmlLoadedRef = useRef(onHtmlLoaded);
+  onHtmlLoadedRef.current = onHtmlLoaded;
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
@@ -95,10 +119,16 @@ export default function ResumoHtmlViewer({ url, title, className = "", onScrollC
       if (event.data?.type === "resumo-html-scroll" && typeof event.data.scrollTop === "number") {
         onScrollChange?.(event.data.scrollTop);
       }
+      if (event.data?.type === "resumo-tutor") {
+        onTutorContext?.({
+          section: typeof event.data.section === "string" ? event.data.section : undefined,
+          selection: typeof event.data.selection === "string" ? event.data.selection : undefined,
+        });
+      }
     };
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [onScrollChange]);
+  }, [onScrollChange, onTutorContext]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -113,7 +143,10 @@ export default function ResumoHtmlViewer({ url, title, className = "", onScrollC
         if (!response.ok) throw new Error("Não foi possível carregar o resumo");
         return response.text();
       })
-      .then((html) => setHtmlDocument(prepareHtmlDocument(html)))
+      .then((html) => {
+        setHtmlDocument(prepareHtmlDocument(html));
+        onHtmlLoadedRef.current?.(html);
+      })
       .catch((fetchError: unknown) => {
         if (fetchError instanceof DOMException && fetchError.name === "AbortError") return;
         setError(true);
