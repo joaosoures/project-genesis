@@ -8,6 +8,7 @@ const FIRST_MIN_SPEECH_CHARS = 12;
 export function cleanForSpeech(text: string): string {
   return text
     .replace(/\[IMG:[^\]]*\]/gi, " ")
+    .replace(/\[IMG[^\]]*$/i, " ")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/^\s*[-*+]\s+/gm, "")
     .replace(/^\s*#{1,6}\s*/gm, "")
@@ -17,8 +18,15 @@ export function cleanForSpeech(text: string): string {
     .trim();
 }
 
+/** Início de tag ainda incompleto no fim do texto: "[", "[I", "[IMG", "[IMG: vesi…". */
+const PARTIAL_TAG_RE = /\[(?:I(?:M(?:G(?::[^\]]*)?)?)?)?$/i;
+
 export function cleanForDisplay(text: string): string {
-  return text.replace(IMG_TAG_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
+  return text
+    .replace(IMG_TAG_RE, "")
+    .replace(PARTIAL_TAG_RE, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
 }
 
 export function extractImageQueries(text: string): string[] {

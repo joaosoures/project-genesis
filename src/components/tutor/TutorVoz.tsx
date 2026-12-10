@@ -16,9 +16,9 @@ import {
   useReducedMotion,
   type Transition,
 } from "framer-motion";
-import { ArrowUp, ChevronDown, ChevronUp, Maximize2, Mic, Minimize2, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronUp, ImageOff, Maximize2, Mic, Minimize2, Pause, Play, Square, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { TutorContext, TutorStatus, useTutorSession } from "@/lib/tutor/useTutorSession";
+import { TutorContext, TutorStatus, useTutorSession, type VoiceStyle } from "@/lib/tutor/useTutorSession";
 import { TutorGlyph } from "./TutorGlyph";
 import { useRipple } from "./useRipple";
 import "./tutor.css";
@@ -50,6 +50,44 @@ const STATUS_LABEL: Record<TutorStatus, string> = {
   thinking: "Pensando…",
   speaking: "Falando…",
 };
+
+/* ---------- Vozes ---------- */
+const VOICE_OPTIONS: { id: string; label: string; kind: "Fem." | "Masc." | "Neutra" }[] = [
+  { id: "george", label: "George", kind: "Masc." },
+  { id: "sarah", label: "Sarah", kind: "Fem." },
+  { id: "adam", label: "Adam", kind: "Masc." },
+  { id: "alice", label: "Alice", kind: "Fem." },
+  { id: "bella", label: "Bella", kind: "Fem." },
+  { id: "bill", label: "Bill", kind: "Masc." },
+  { id: "brian", label: "Brian", kind: "Masc." },
+  { id: "callum", label: "Callum", kind: "Masc." },
+  { id: "charlie", label: "Charlie", kind: "Masc." },
+  { id: "chris", label: "Chris", kind: "Masc." },
+  { id: "daniel", label: "Daniel", kind: "Masc." },
+  { id: "eric", label: "Eric", kind: "Masc." },
+  { id: "harry", label: "Harry", kind: "Masc." },
+  { id: "jessica", label: "Jessica", kind: "Fem." },
+  { id: "laura", label: "Laura", kind: "Fem." },
+  { id: "liam", label: "Liam", kind: "Masc." },
+  { id: "lily", label: "Lily", kind: "Fem." },
+  { id: "matilda", label: "Matilda", kind: "Fem." },
+  { id: "river", label: "River", kind: "Neutra" },
+  { id: "roger", label: "Roger", kind: "Masc." },
+  { id: "will", label: "Will", kind: "Masc." },
+];
+const VOICE_KEY = "tutor-voz-voice";
+
+function loadVoicePrefs(): { voice: string; style: VoiceStyle } {
+  try {
+    const saved = JSON.parse(localStorage.getItem(VOICE_KEY) ?? "{}");
+    return {
+      voice: VOICE_OPTIONS.some((v) => v.id === saved.voice) ? saved.voice : "george",
+      style: saved.style === "expressiva" ? "expressiva" : "rapida",
+    };
+  } catch {
+    return { voice: "george", style: "rapida" };
+  }
+}
 
 /* ---------- Geometria do painel ---------- */
 const TOP = 60;            // abaixo do cabeçalho do leitor
@@ -120,14 +158,21 @@ export default function TutorVoz({
   onStatusChange,
 }: TutorVozProps) {
   const [voiceOn, setVoiceOn] = useState(true);
+  const [voicePrefs, setVoicePrefs] = useState(loadVoicePrefs);
+  const [voiceMenu, setVoiceMenu] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [wide, setWide] = useState(false);
   const [draft, setDraft] = useState("");
   const [zoomUrl, setZoomUrl] = useState<string | null>(null);
   const [interacting, setInteracting] = useState<null | "drag" | "ew" | "ns" | "nesw">(null);
 
-  const ctxRef = useRef<TutorContext>({ summaryText, section, selection, voiceOn });
-  ctxRef.current = { summaryText, section, selection, voiceOn };
+  const ctxRef = useRef<TutorContext>({ summaryText, section, selection, voiceOn, voice: voicePrefs.voice, voiceStyle: voicePrefs.style });
+  ctxRef.current = { summaryText, section, selection, voiceOn, voice: voicePrefs.voice, voiceStyle: voicePrefs.style };
+
+  const updateVoicePrefs = (next: { voice: string; style: VoiceStyle }) => {
+    setVoicePrefs(next);
+    try { localStorage.setItem(VOICE_KEY, JSON.stringify(next)); } catch { /* ignora */ }
+  };
 
   const tutor = useTutorSession(() => ctxRef.current, materialId);
   const calm = useReducedMotion() ?? false;
@@ -308,8 +353,10 @@ export default function TutorVoz({
             }
             className={cn(
               "fixed z-[180] flex flex-col overflow-hidden rounded-[28px] font-sans text-foreground",
-              "border border-white/80 bg-[hsl(var(--background)/0.94)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/5",
-              interacting === "drag" ? "shadow-[0_40px_90px_-24px_hsl(211_100%_11%/0.55)]" : "shadow-card-float",
+              "border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--background)/0.96)] backdrop-blur-xl backdrop-saturate-150",
+              interacting === "drag"
+                ? "shadow-[0_32px_80px_-20px_hsl(211_100%_11%/0.5),0_2px_8px_hsl(211_100%_11%/0.08)]"
+                : "shadow-[0_24px_60px_-18px_hsl(211_100%_11%/0.35),0_2px_6px_hsl(211_100%_11%/0.06)]",
             )}
           >
             {/* Brilho de abertura */}
@@ -340,20 +387,23 @@ export default function TutorVoz({
                   <h2 className="font-display text-[15px] font-semibold leading-tight tracking-tight">Tutor de estudo</h2>
                   <AnimatePresence mode="wait" initial={false}>
                     <motion.p
-                      key={tutor.status}
+                      key={tutor.paused ? "paused" : tutor.status}
                       initial={{ opacity: 0, y: 4 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: -4 }}
                       transition={{ duration: 0.16 }}
                       className="truncate text-xs text-muted-foreground"
                     >
-                      {STATUS_LABEL[tutor.status]}
+                      {tutor.paused ? "Pausado" : STATUS_LABEL[tutor.status]}
                     </motion.p>
                   </AnimatePresence>
                 </div>
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                <HeaderButton label="Escolher voz" onClick={() => setVoiceMenu((v) => !v)} active={voiceMenu}>
+                  <VoiceIcon className="h-4 w-4" />
+                </HeaderButton>
                 <HeaderButton label={voiceOn ? "Desligar voz" : "Ligar voz"} onClick={toggleVoice} active={!voiceOn}>
                   {voiceOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
                 </HeaderButton>
@@ -370,6 +420,21 @@ export default function TutorVoz({
                 </HeaderButton>
               </div>
             </motion.header>
+
+            <AnimatePresence>
+              {voiceMenu && !minimized && (
+                <VoiceMenu
+                  calm={calm}
+                  voice={voicePrefs.voice}
+                  style={voicePrefs.style}
+                  previewing={tutor.previewing}
+                  onPick={(voice) => updateVoicePrefs({ ...voicePrefs, voice })}
+                  onStyle={(style) => updateVoicePrefs({ ...voicePrefs, style })}
+                  onPreview={(voice) => (tutor.previewing === voice ? tutor.stopPreview() : void tutor.previewVoice(voice, voicePrefs.style))}
+                  onClose={() => { tutor.stopPreview(); setVoiceMenu(false); }}
+                />
+              )}
+            </AnimatePresence>
 
             {/* Corpo */}
             <motion.div
@@ -403,7 +468,7 @@ export default function TutorVoz({
                 {tutor.messages.map((message, index) => {
                   const isLast = index === tutor.messages.length - 1;
                   const waiting = message.role === "assistant" && isLast && !message.text && tutor.status === "thinking";
-                  if (message.role === "assistant" && !message.text && !waiting && message.images.length === 0) return null;
+                  if (message.role === "assistant" && !message.text && !waiting && message.images.length === 0 && !message.imageState) return null;
                   return (
                     <motion.div
                       key={message.id}
@@ -427,6 +492,16 @@ export default function TutorVoz({
                             <StreamText chunks={message.chunks ?? [message.text]} showCaret={Boolean(message.streaming)} />
                           )}
                         </div>
+                      )}
+                      {message.imageState === "loading" && <ImageSkeleton calm={calm} />}
+                      {message.imageState === "none" && (
+                        <motion.span
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          className="flex items-center gap-1.5 rounded-full bg-[hsl(var(--muted)/0.6)] px-3 py-1.5 text-[11px] text-muted-foreground"
+                        >
+                          <ImageOff className="h-3.5 w-3.5" /> Não encontrei uma boa imagem para isso
+                        </motion.span>
                       )}
                       {message.images.map((img) => (
                         <motion.button
@@ -502,7 +577,7 @@ export default function TutorVoz({
               </div>
 
               {/* Dock: três colunas fixas, nada se sobrepõe ao microfone */}
-              <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 pb-4 pt-3">
+              <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 pb-5 pt-3">
                 <div className="flex justify-start">
                   <AnimatePresence mode="wait" initial={false}>
                     {listening ? (
@@ -518,18 +593,26 @@ export default function TutorVoz({
                 </div>
 
                 <div className="flex justify-end">
-                  <AnimatePresence mode="wait" initial={false}>
-                    {busy && (
-                      <DockChip
-                        key="stop"
-                        calm={calm}
-                        label="Parar"
-                        tone="strong"
-                        onClick={() => tutor.stopAll()}
-                        icon={<Square className="h-3 w-3 fill-current" />}
-                      />
-                    )}
-                  </AnimatePresence>
+                  <div className="flex items-center gap-2">
+                    <AnimatePresence initial={false}>
+                      {tutor.status === "speaking" && (
+                        <DockIcon
+                          key={tutor.paused ? "play" : "pause"}
+                          calm={calm}
+                          label={tutor.paused ? "Continuar" : "Pausar"}
+                          onClick={tutor.paused ? tutor.resumeSpeech : tutor.pauseSpeech}
+                          highlight={tutor.paused}
+                        >
+                          {tutor.paused ? <Play className="h-4 w-4 translate-x-[1px] fill-current" /> : <Pause className="h-4 w-4 fill-current" />}
+                        </DockIcon>
+                      )}
+                      {busy && (
+                        <DockIcon key="stop" calm={calm} label="Parar" onClick={() => tutor.stopAll()}>
+                          <Square className="h-3.5 w-3.5 fill-current" />
+                        </DockIcon>
+                      )}
+                    </AnimatePresence>
+                  </div>
                 </div>
               </div>
             </motion.div>
@@ -753,7 +836,7 @@ function MicOrb({
   return (
     <div className="relative flex h-[76px] w-[76px] items-center justify-center">
       {/* Camadas de fundo por estado */}
-      {status === "idle" && <span aria-hidden className="tutor-breathe absolute inset-1 rounded-full bg-[hsl(var(--accent)/0.5)] blur-md" />}
+      {status === "idle" && <span aria-hidden className="tutor-breathe absolute inset-[6px] rounded-full bg-[hsl(var(--accent)/0.35)]" />}
       {status === "listening" && (
         <>
           <span aria-hidden className="tutor-ring absolute inset-[6px] bg-[hsl(var(--accent)/0.55)]" />
@@ -790,7 +873,7 @@ function MicOrb({
         whileHover={calm ? undefined : { scale: 1.05 }}
         whileTap={{ scale: 0.92 }}
         transition={softSpring}
-        className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full text-white shadow-neon-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2"
+        className="relative flex h-16 w-16 items-center justify-center overflow-hidden rounded-full text-white shadow-[0_10px_24px_-8px_hsl(210_83%_25%/0.6)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))] focus-visible:ring-offset-2"
       >
         {/* Fundo: navy (padrão) com troca suave para azul neon ao ouvir */}
         <span aria-hidden className="absolute inset-0 bg-[image:var(--gradient-deep)]" />
@@ -802,7 +885,8 @@ function MicOrb({
           )}
         />
         {/* Brilho superior (vidro) */}
-        <span aria-hidden className="absolute inset-x-2 top-1 h-6 rounded-full bg-gradient-to-b from-white/35 to-transparent" />
+        <span aria-hidden className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_32%_24%,rgba(255,255,255,0.22),transparent_52%)]" />
+        <span aria-hidden className="absolute inset-0 rounded-full ring-1 ring-inset ring-white/15" />
         {ripples}
 
         <AnimatePresence mode="wait" initial={false}>
@@ -911,5 +995,188 @@ function StreamText({ chunks, showCaret }: { chunks: string[]; showCaret: boolea
       {chunks.map((chunk, index) => <span key={index} className="tutor-chunk">{chunk}</span>)}
       {showCaret && <span className="tutor-caret" aria-hidden />}
     </>
+  );
+}
+
+/* ---------- Peças novas: voz, pausa, imagem ---------- */
+
+function VoiceIcon({ className }: { className?: string }) {
+  // Cabeça falando com ondas: "escolher voz"
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden className={className}>
+      <path d="M4 20c0-3 2.2-5 5-5s5 2 5 5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <circle cx="9" cy="8.5" r="3.5" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M16.5 6.5c1 .9 1.5 2 1.5 3.2s-.5 2.3-1.5 3.2M19 4.5c1.6 1.4 2.4 3.2 2.4 5.2s-.8 3.8-2.4 5.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function DockIcon({
+  label,
+  onClick,
+  highlight,
+  calm,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  highlight?: boolean;
+  calm: boolean;
+  children: ReactNode;
+}) {
+  const { onPointerDown, ripples } = useRipple();
+  return (
+    <motion.button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+      initial={{ opacity: 0, scale: 0.6 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.6 }}
+      transition={calm ? calmTween : softSpring}
+      whileTap={{ scale: 0.9 }}
+      className={cn(
+        "relative flex h-11 w-11 items-center justify-center overflow-hidden rounded-full transition-shadow duration-200",
+        "focus:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]",
+        highlight
+          ? "bg-[image:var(--gradient-deep)] text-white shadow-[0_8px_20px_-8px_hsl(210_83%_25%/0.7)]"
+          : "bg-[hsl(var(--background))] text-foreground shadow-neu-out-sm hover:text-[hsl(var(--primary-glow))] active:shadow-neu-pressed",
+      )}
+    >
+      {ripples}
+      <span className="relative">{children}</span>
+    </motion.button>
+  );
+}
+
+function ImageSkeleton({ calm }: { calm: boolean }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.97 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={calm ? calmTween : softSpring}
+      className="relative h-40 w-[min(88%,260px)] overflow-hidden rounded-[18px] bg-[hsl(var(--muted)/0.7)]"
+      aria-label="Buscando imagem"
+    >
+      <span aria-hidden className="tutor-shimmer absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/60 to-transparent" />
+      <span className="absolute bottom-2 left-3 flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        <span className="tutor-dot h-1.5 w-1.5 rounded-full bg-[hsl(var(--primary-glow))]" />
+        Buscando imagem…
+      </span>
+    </motion.div>
+  );
+}
+
+function VoiceMenu({
+  voice,
+  style,
+  previewing,
+  onPick,
+  onStyle,
+  onPreview,
+  onClose,
+  calm,
+}: {
+  voice: string;
+  style: VoiceStyle;
+  previewing: string | null;
+  onPick: (voice: string) => void;
+  onStyle: (style: VoiceStyle) => void;
+  onPreview: (voice: string) => void;
+  onClose: () => void;
+  calm: boolean;
+}) {
+  return (
+    <motion.div
+      initial={calm ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={calm ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.98 }}
+      transition={calm ? calmTween : softSpring}
+      style={{ transformOrigin: "100% 0%" }}
+      className="absolute inset-x-3 bottom-3 top-[68px] z-40 flex flex-col overflow-hidden rounded-[22px] border border-[hsl(var(--border)/0.8)] bg-[hsl(var(--background))] shadow-[0_18px_40px_-16px_hsl(211_100%_11%/0.35)]"
+      role="dialog"
+      aria-label="Escolher voz"
+    >
+      <div className="flex items-center justify-between px-4 pb-2 pt-3">
+        <p className="font-display text-sm font-semibold tracking-tight">Voz do tutor</p>
+        <HeaderButton label="Fechar" onClick={onClose}>
+          <X className="h-4 w-4" />
+        </HeaderButton>
+      </div>
+
+      {/* Estilo */}
+      <div className="px-4">
+        <div className="relative grid grid-cols-2 rounded-full bg-[hsl(var(--background))] p-1 shadow-neu-pressed">
+          <motion.span
+            aria-hidden
+            className="absolute bottom-1 top-1 w-[calc(50%-4px)] rounded-full bg-[image:var(--gradient-deep)] shadow-md"
+            animate={{ x: style === "rapida" ? 0 : "100%" }}
+            transition={calm ? calmTween : softSpring}
+            style={{ left: 4 }}
+          />
+          {(["rapida", "expressiva"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              onClick={() => onStyle(option)}
+              className={cn(
+                "relative z-10 h-8 rounded-full text-xs font-semibold transition-colors",
+                style === option ? "text-white" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {option === "rapida" ? "Rápida" : "Expressiva"}
+            </button>
+          ))}
+        </div>
+        <p className="px-1 pt-2 text-[11px] leading-snug text-muted-foreground">
+          {style === "rapida"
+            ? "Responde mais rápido. Bom para tirar dúvidas em sequência."
+            : "Entonação mais viva, com mais variação. Pode demorar um pouco mais para começar a falar."}
+        </p>
+      </div>
+
+      {/* Lista de vozes */}
+      <div className="mt-2 grid min-h-0 flex-1 grid-cols-2 content-start gap-2 overflow-y-auto px-4 pb-4 pt-1 sm:grid-cols-3">
+        {VOICE_OPTIONS.map((option) => {
+          const selected = option.id === voice;
+          const playing = previewing === option.id;
+          return (
+            <div
+              key={option.id}
+              className={cn(
+                "group relative flex items-center gap-2 rounded-2xl px-2.5 py-2 transition-shadow",
+                selected ? "bg-card shadow-[0_0_0_2px_hsl(var(--accent))]" : "bg-card/60 hover:shadow-neu-out-sm",
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => onPick(option.id)}
+                className="flex min-w-0 flex-1 flex-col items-start text-left focus:outline-none"
+                aria-pressed={selected}
+              >
+                <span className="flex items-center gap-1 text-[13px] font-semibold text-foreground">
+                  {option.label}
+                  {selected && <Check className="h-3.5 w-3.5 text-[hsl(var(--success))]" />}
+                </span>
+                <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{option.kind}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onPreview(option.id)}
+                aria-label={playing ? `Parar amostra de ${option.label}` : `Ouvir ${option.label}`}
+                className={cn(
+                  "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors",
+                  playing ? "bg-[image:var(--gradient-deep)] text-white" : "bg-[hsl(var(--muted))] text-foreground hover:text-[hsl(var(--primary-glow))]",
+                )}
+              >
+                {playing ? <TutorGlyph active className="h-4 w-4" /> : <Play className="h-3 w-3 translate-x-[1px] fill-current" />}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </motion.div>
   );
 }

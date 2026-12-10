@@ -10,8 +10,15 @@ export const corsHeaders = {
 export const MODELS = {
   llm: "google/gemini-3.5-flash-lite",
   stt: "elevenlabs/scribe-v2-medical",
-  tts: "elevenlabs/eleven-v4-turbo",
+  tts: "elevenlabs/eleven-v4-turbo",               // estilo "rápida"
+  ttsExpressive: "elevenlabs/eleven-v3-conversational", // estilo "expressiva"
 };
+
+// As 21 vozes que a OpenRouter aceita para os modelos ElevenLabs.
+export const VOICES = [
+  "george", "sarah", "adam", "alice", "bella", "bill", "brian", "callum", "charlie", "chris", "daniel",
+  "eric", "harry", "jessica", "laura", "liam", "lily", "matilda", "river", "roger", "will",
+] as const;
 
 // Nome de voz premade da OpenRouter (ex.: "george"). Pode ser trocado por TUTOR_VOICE.
 export const DEFAULT_VOICE = "george";

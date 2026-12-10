@@ -38,7 +38,13 @@ serve(async (req) => {
     }
 
     const data = await res.json();
-    return json({ text: String(data?.text ?? "").trim() });
+    // Remove eventos de áudio que o Scribe marca entre colchetes/parênteses,
+    // ex.: "[instrumental music]", "(risos)". Sobrando só isso, conta como silêncio.
+    const text = String(data?.text ?? "")
+      .replace(/\[[^\]]*\]|\([^)]*\)/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return json({ text });
   } finally {
     console.log(`[tutor-stt] ms=${Date.now() - t0}`);
   }

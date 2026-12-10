@@ -20,6 +20,8 @@ export class AudioQueue {
   private current: HTMLAudioElement | null = null;
   private hasPlayed = false;
   private streamRequested = false;
+  private paused = false;
+  private resumeWaiters: (() => void)[] = [];
 
   constructor(private opts: AudioQueueOptions) {
     opts.signal.addEventListener("abort", () => this.stop());
@@ -38,8 +40,39 @@ export class AudioQueue {
     if (!this.playing && this.pending.length === 0) this.opts.onIdle?.();
   }
 
+  /** Pausa a fala atual e segura as próximas frases. */
+  pause() {
+    if (this.stopped || this.paused) return;
+    this.paused = true;
+    this.current?.pause();
+  }
+
+  /** Retoma de onde parou. */
+  resume() {
+    if (this.stopped || !this.paused) return;
+    this.paused = false;
+    void this.current?.play().catch(() => undefined);
+    this.resumeWaiters.splice(0).forEach((resolve) => resolve());
+  }
+
+  get isPaused() {
+    return this.paused;
+  }
+
+  /** Há algo tocando ou na fila? */
+  get isBusy() {
+    return this.playing || this.pending.length > 0;
+  }
+
+  private waitIfPaused() {
+    if (!this.paused) return Promise.resolve();
+    return new Promise<void>((resolve) => this.resumeWaiters.push(resolve));
+  }
+
   stop() {
     this.stopped = true;
+    this.paused = false;
+    this.resumeWaiters.splice(0).forEach((resolve) => resolve());
     this.current?.pause();
     this.current = null;
     this.pending = [];
@@ -50,6 +83,7 @@ export class AudioQueue {
     this.playing = true;
     while (!this.stopped && this.pending.length > 0) {
       const speech = await this.pending.shift()!;
+      await this.waitIfPaused();
       if (this.stopped) {
         speech.release?.();
         break;

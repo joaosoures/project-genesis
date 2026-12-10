@@ -16,8 +16,9 @@ describe("takeSentences", () => {
 
   it("permite a primeira frase após vírgula ou dois-pontos quando passa de 40 caracteres", () => {
     const r = takeSentences("A hipertensão é uma condição crônica comum, ela pode aumentar o risco cardiovascular. ", true);
-    expect(r.sentences[0]).toMatch(/comum,/);
-    expect(r.rest).toContain("aumentar");
+    // A primeira fala sai no corte suave; a frase seguinte, já completa, vem logo depois
+    expect(r.sentences[0]).toMatch(/comum,$/);
+    expect(r.sentences[1]).toContain("aumentar");
   });
 
   it("junta frase curta com a seguinte para não gerar áudio picotado", () => {
@@ -55,5 +56,15 @@ describe("cleanForSpeech / cleanForDisplay / extractImageQueries", () => {
 
   it("extrai termos de imagem sem repetir", () => {
     expect(extractImageQueries("a [IMG: colecistite] b [IMG: colecistite]")).toEqual(["colecistite"]);
+  });
+
+  it("esconde a tag de imagem ainda incompleta durante o streaming", () => {
+    expect(cleanForDisplay("Veja o braço. [IMG")).toBe("Veja o braço.");
+    expect(cleanForDisplay("Veja o braço. [IMG: blood press")).toBe("Veja o braço.");
+    expect(cleanForDisplay("Veja o braço. [")).toBe("Veja o braço.");
+  });
+
+  it("nunca manda tag incompleta para a voz", () => {
+    expect(cleanForSpeech("Veja o braço. [IMG: blood")).toBe("Veja o braço.");
   });
 });

@@ -15,13 +15,19 @@ export interface TutorMessage {
   images: MedicalImage[];
   chunks?: string[];
   streaming?: boolean;
+  /** Busca de imagem: carregando ou sem resultado. */
+  imageState?: "loading" | "none";
 }
+
+export type VoiceStyle = "rapida" | "expressiva";
 
 export interface TutorContext {
   summaryText: string;
   section: string;
   selection: string;
   voiceOn: boolean;
+  voice: string;
+  voiceStyle: VoiceStyle;
 }
 
 interface CachedConversation {
@@ -35,6 +41,9 @@ const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";
 const MAX_HISTORY = 12;
 const uid = () => Math.random().toString(36).slice(2, 10);
 const acquireTts = createLimiter(3);
+/** Depois da primeira fala, junta frases até este tamanho: menos cortes, entonação mais natural. */
+const SPEECH_GROUP_CHARS = 140;
+const PREVIEW_TEXT = "Oi! Eu sou o seu tutor. Vamos estudar juntos? Pode perguntar o que quiser sobre o resumo.";
 
 export function unlockAudio(ctx: AudioContext) {
   const buffer = ctx.createBuffer(1, 1, 22050);
@@ -50,6 +59,9 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
   const [messages, setMessages] = useState<TutorMessage[]>(cached?.messages ?? []);
   const [status, setStatus] = useState<TutorStatus>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [previewing, setPreviewing] = useState<string | null>(null);
+  const previewRef = useRef<{ audio: HTMLAudioElement; controller: AbortController } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const queueRef = useRef<AudioQueue | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -80,11 +92,58 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
     return { Authorization: `Bearer ${tokenRef.current ?? ""}`, apikey: ANON_KEY };
   };
 
+  const stopPreview = () => {
+    previewRef.current?.controller.abort();
+    previewRef.current?.audio.pause();
+    previewRef.current = null;
+    setPreviewing(null);
+  };
+
   const stopAll = () => {
     abortRef.current?.abort();
     abortRef.current = null;
     queueRef.current?.stop();
     queueRef.current = null;
+    stopPreview();
+    setPaused(false);
+    setStatus((current) => (current === "listening" ? current : "idle"));
+  };
+
+  const pauseSpeech = () => {
+    queueRef.current?.pause();
+    if (queueRef.current?.isPaused) setPaused(true);
+  };
+
+  const resumeSpeech = () => {
+    queueRef.current?.resume();
+    setPaused(false);
+  };
+
+  /** Toca uma amostra da voz escolhida. */
+  const previewVoice = async (voice: string, style: VoiceStyle) => {
+    stopPreview();
+    queueRef.current?.pause();
+    const controller = new AbortController();
+    setPreviewing(voice);
+    try {
+      const res = await fetch(`${FN_BASE}/tutor-tts`, {
+        method: "POST",
+        headers: { ...(await authHeaders()), "Content-Type": "application/json" },
+        body: JSON.stringify({ text: PREVIEW_TEXT, voice, style }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error("tts");
+      const url = URL.createObjectURL(await res.blob());
+      const audio = new Audio(url);
+      previewRef.current = { audio, controller };
+      audio.onended = () => { URL.revokeObjectURL(url); if (previewRef.current?.audio === audio) stopPreview(); };
+      await audio.play();
+    } catch {
+      if (!controller.signal.aborted) {
+        setError("Não consegui tocar a amostra dessa voz.");
+        setPreviewing(null);
+      }
+    }
   };
 
   const releaseWarmup = () => {
@@ -183,7 +242,7 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
       const res = await fetch(`${FN_BASE}/tutor-tts`, {
         method: "POST",
         headers: { ...(await authHeaders()), "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, voice: getContext().voice, style: getContext().voiceStyle }),
         signal,
       });
       if (!res.ok) throw new Error("tts");
@@ -201,9 +260,14 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
     updateMessages((list) => list.map((message) => message.id === id ? patch(message) : message));
 
   const attachImage = (botId: string, query: string, signal: AbortSignal) => {
+    patchMessage(botId, (message) => ({ ...message, imageState: "loading" }));
     searchMedicalImage(query, signal).then((img) => {
-      if (img) patchMessage(botId, (message) => ({ ...message, images: [...message.images, img] }));
-    }).catch(() => undefined);
+      patchMessage(botId, (message) => img
+        ? { ...message, images: [...message.images, img], imageState: undefined }
+        : { ...message, imageState: message.images.length ? undefined : "none" });
+    }).catch(() => {
+      if (!signal.aborted) patchMessage(botId, (message) => ({ ...message, imageState: message.images.length ? undefined : "none" }));
+    });
   };
 
   const ask = async (userText: string) => {
@@ -240,14 +304,24 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
         }
       },
       onPlaying: () => { if (!performance.getEntriesByName("tutor:first_audio", "mark").length) mark("first_audio"); setStatus("speaking"); },
-      onIdle: () => { if (!controller.signal.aborted) { setStatus("idle"); report(); } },
+      onIdle: () => { if (!controller.signal.aborted) { setStatus("idle"); setPaused(false); report(); } },
     });
     queueRef.current = queue;
     setStatus("thinking");
 
     let full = "";
     let pending = "";
-    let displayRemainder = "";
+    let lastDisplay = "";
+    let speechBuffer = "";
+    const speak = (sentences: string[], flush = false) => {
+      for (const sentence of sentences) {
+        // A primeira fala sai sozinha (velocidade); as seguintes são agrupadas (naturalidade)
+        if (firstSentence) { mark("first_sentence"); firstSentence = false; queue.enqueue(sentence); continue; }
+        speechBuffer = speechBuffer ? `${speechBuffer} ${sentence}` : sentence;
+        if (speechBuffer.length >= SPEECH_GROUP_CHARS || !queue.isBusy) { queue.enqueue(speechBuffer); speechBuffer = ""; }
+      }
+      if (flush && speechBuffer) { queue.enqueue(speechBuffer); speechBuffer = ""; }
+    };
     let firstToken = true;
     let firstSentence = true;
     const imagesRequested = new Set<string>();
@@ -281,24 +355,28 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
           full += delta;
           pending += delta;
           const displayText = cleanForDisplay(full);
-          const visiblePart = displayText.startsWith(displayRemainder) ? displayText.slice(displayRemainder.length) : displayText;
-          displayRemainder = displayText;
-          if (visiblePart) patchMessage(botId, (message) => ({ ...message, text: displayText, chunks: visiblePart === displayText ? [displayText] : [...(message.chunks ?? []), visiblePart] }));
+          if (displayText !== lastDisplay) {
+            // Se o texto encolheu (a tag de imagem fechou), redesenha inteiro em vez de só acrescentar
+            const appended = displayText.startsWith(lastDisplay) ? displayText.slice(lastDisplay.length) : null;
+            lastDisplay = displayText;
+            patchMessage(botId, (message) => ({
+              ...message,
+              text: displayText,
+              chunks: appended === null ? [displayText] : [...(message.chunks ?? []), appended],
+            }));
+          }
           const chunk = takeSentences(pending, firstSentence);
           pending = chunk.rest;
-          if (chunk.sentences.length) {
-            if (firstSentence) { mark("first_sentence"); firstSentence = false; }
-            chunk.sentences.forEach((sentence) => queue.enqueue(sentence));
-          }
+          if (chunk.sentences.length) speak(chunk.sentences);
           for (const query of extractImageQueries(full)) {
             if (!imagesRequested.has(query)) { imagesRequested.add(query); attachImage(botId, query, controller.signal); }
           }
         }
       }
       const tail = takeSentences(pending, firstSentence, true);
-      if (tail.sentences.length && firstSentence) mark("first_sentence");
-      tail.sentences.forEach((sentence) => queue.enqueue(sentence));
-      patchMessage(botId, (message) => ({ ...message, streaming: false }));
+      speak(tail.sentences, true);
+      const finalText = cleanForDisplay(full);
+      patchMessage(botId, (message) => ({ ...message, text: finalText, chunks: finalText === lastDisplay ? message.chunks : [finalText], streaming: false }));
       historyRef.current = [...historyRef.current, { role: "assistant" as const, content: full }].slice(-MAX_HISTORY);
       conversations.set(materialId, { messages: conversations.get(materialId)?.messages ?? messages, history: historyRef.current });
       queue.finish();
@@ -320,5 +398,9 @@ export function useTutorSession(getContext: () => TutorContext, materialId: stri
     setStatus("idle");
   };
 
-  return { messages, status, error, analyserRef, startListening, stopListening, sendText, stopAll, reset, warmUp, releaseWarmup };
+  return {
+    messages, status, error, paused, previewing, analyserRef,
+    startListening, stopListening, sendText, stopAll, reset, warmUp, releaseWarmup,
+    pauseSpeech, resumeSpeech, previewVoice, stopPreview,
+  };
 }
