@@ -124,6 +124,7 @@ Todas as funções ficam em [`supabase/functions/`](supabase/functions/) e devem
 - [`google-drive-proxy/index.ts`](supabase/functions/google-drive-proxy/index.ts): proxy protegido para materiais/Drive.
 - [`register-referral/index.ts`](supabase/functions/register-referral/index.ts) e [`get-referral-balance/index.ts`](supabase/functions/get-referral-balance/index.ts): indicações.
 - [`test-api-key/index.ts`](supabase/functions/test-api-key/index.ts): diagnóstico controlado de provedor.
+- [`tutor-chat/index.ts`](supabase/functions/tutor-chat/index.ts), [`tutor-stt/index.ts`](supabase/functions/tutor-stt/index.ts) e [`tutor-tts/index.ts`](supabase/functions/tutor-tts/index.ts): tutor de voz para resumos HTML; autenticados via JWT e usam o secret existente `ADM_OQIA_KEY`.
 - [`_shared/stripe.ts`](supabase/functions/_shared/stripe.ts): integração Stripe compartilhada.
 
 ## Design system e componentes reutilizáveis
@@ -175,6 +176,7 @@ Todas as funções ficam em [`supabase/functions/`](supabase/functions/) e devem
 
 ## Changelog
 
+- **2026-12-10 · Tutor de Voz** — adicionadas as Edge Functions autenticadas `tutor-chat`, `tutor-stt` e `tutor-tts` para resumos HTML; usa `ADM_OQIA_KEY`, sem secret novo.
 - **2026-09-24 · pré-aula/Ghost Mode** — adicionados `pre_aula_questoes`, RPC administrativa idempotente, importador XLSX/CSV, rota `/pre-aula/:materialId` e interceptação exclusiva dos botões Resumo da Trilha.
 - **2026-09-24 · baseline `59c5314c`** — criado o índice arquitetural mestre com protocolo de leitura econômica, matriz tarefa→arquivos, rotas atuais, fluxo OQ, planos/acesso, mapa Supabase, Edge Functions, design system, invariantes e regras de manutenção.
 - Futuras mudanças estruturais devem registrar aqui data, commit/referência, seções afetadas e impacto na matriz. Atualizar especialmente quando houver mudança de rota, schema/RLS/RPC, regra de plano, Edge Function ou tokens visuais.

@@ -4,6 +4,7 @@ import { AudioQueue, type SpeechResult } from "./audioQueue";
 import { cleanForDisplay, extractImageQueries, takeSentences } from "./sentenceChunker";
 import { MedicalImage, searchMedicalImage } from "./medicalImage";
 import { mark, report, resetMarks } from "./perf";
+import { createLimiter } from "./ttsLimiter";
 
 export type TutorStatus = "idle" | "listening" | "thinking" | "speaking";
 
@@ -33,23 +34,6 @@ const FN_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";
 const MAX_HISTORY = 12;
 const uid = () => Math.random().toString(36).slice(2, 10);
-
-function createLimiter(max: number) {
-  let active = 0;
-  const waiting: (() => void)[] = [];
-  return async function acquire(): Promise<() => void> {
-    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
-    active++;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      active--;
-      waiting.shift()?.();
-    };
-  };
-}
-
 const acquireTts = createLimiter(3);
 
 export function unlockAudio(ctx: AudioContext) {
