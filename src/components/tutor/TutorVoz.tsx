@@ -145,7 +145,7 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
             exit={reduceMotion ? { opacity: 1 } : { opacity: 0, scale: 0.94 }}
             transition={spring}
             style={{ borderRadius: 999 }}
-            className="fixed bottom-6 right-6 z-[60] flex items-center gap-2 border border-white/60 bg-white/70 px-4 py-3 text-sm font-semibold text-slate-800 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.35)] backdrop-blur-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:border-white/10 dark:bg-zinc-900/70 dark:text-zinc-100"
+            className="fixed bottom-6 right-6 z-[60] flex items-center gap-2 border border-white/60 bg-white/70 px-4 py-3 text-sm font-semibold text-slate-800 shadow-[0_1px_1px_rgba(0,0,0,0.04),0_24px_64px_-16px_rgba(15,23,42,0.35)] backdrop-blur-2xl backdrop-saturate-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:border-white/10 dark:bg-zinc-900/70 dark:text-zinc-100"
             aria-label="Abrir o tutor de voz"
             {...interactiveMotion}
           >
@@ -181,14 +181,13 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
             transition={spring}
             style={{ borderRadius: 28, x: panelX, y: panelY }}
             className={cn(
-              "pointer-events-auto fixed bottom-6 right-6 z-[60] flex w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden border border-white/60 bg-white/70 backdrop-blur-2xl backdrop-saturate-150 dark:border-white/10 dark:bg-zinc-900/75",
-              isDragging
-                ? "shadow-[0_36px_90px_-18px_rgba(15,23,42,0.55)]"
-                : "shadow-[0_30px_80px_-20px_rgba(15,23,42,0.45)]",
+              "pointer-events-auto fixed bottom-6 right-6 z-[60] flex w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden border border-white/60 bg-white/70 backdrop-blur-2xl backdrop-saturate-150 shadow-[0_1px_1px_rgba(0,0,0,0.04),0_24px_64px_-16px_rgba(15,23,42,0.35)] dark:border-white/10 dark:bg-zinc-900/70",
+              isDragging && "shadow-[0_1px_1px_rgba(0,0,0,0.04),0_24px_64px_-16px_rgba(15,23,42,0.45)]",
             )}
             role="dialog"
             aria-label="Tutor de voz"
           >
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 rounded-[28px] ring-1 ring-inset ring-white/50 dark:ring-white/10" />
             <motion.div
               initial="hidden"
               animate="show"
@@ -253,10 +252,10 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
                       </div>
                     )}
 
-                    <div ref={scrollRef} className="minimal-scroll flex max-h-[42vh] min-h-[120px] flex-col gap-3 overflow-y-auto px-5 py-2">
+                    <div ref={scrollRef} className="minimal-scroll tutor-conversation-fade flex max-h-[42vh] min-h-[120px] flex-col gap-3 overflow-y-auto px-5 py-2">
                       {isEmpty && (
                         <div className="flex flex-col gap-3 py-4">
-                          <p className="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+                          <p className="text-[15px] leading-relaxed text-slate-600 dark:text-zinc-300">
                             Fale comigo sobre o que você está lendo. Posso explicar de forma simples, resumir ou dizer o que mais importa.
                           </p>
                           <motion.div
@@ -272,7 +271,7 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
                                 variants={itemVariants}
                                 transition={spring}
                                 onClick={() => void tutor.sendText(prompt.text)}
-                                className="rounded-full border border-slate-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-zinc-200"
+                                className="rounded-full border border-slate-200 bg-white/80 px-3 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:border-white/10 dark:bg-white/5 dark:text-zinc-200"
                                 {...interactiveMotion}
                               >
                                 {prompt.label}
@@ -297,8 +296,8 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
                               <div className={cn(
                                 "max-w-[88%] whitespace-pre-line rounded-[20px] px-4 py-2.5 text-[15px] leading-relaxed",
                                 message.role === "user"
-                                  ? "rounded-br-md bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-md"
-                                  : "rounded-bl-md bg-white/80 text-slate-800 shadow-sm dark:bg-white/10 dark:text-zinc-100",
+                                  ? "rounded-br-[6px] bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-md"
+                                  : "rounded-bl-[6px] bg-white/80 text-slate-800 shadow-sm dark:bg-white/10 dark:text-zinc-100",
                               )}>
                                 {waiting ? <TypingDots /> : <StreamText chunks={message.chunks ?? [message.text]} showCaret={Boolean(message.streaming)} />}
                               </div>
@@ -371,7 +370,7 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
                           <motion.button
                             type="button"
                             onClick={() => tutor.stopAll()}
-                            className="absolute right-0 flex items-center gap-1.5 rounded-full bg-slate-900/5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:bg-white/5 dark:text-zinc-200"
+                            className="absolute right-0 flex min-h-11 items-center gap-1.5 rounded-full bg-slate-900/5 px-3 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:bg-white/5 dark:text-zinc-200"
                             {...interactiveMotion}
                           >
                             <Square className="h-3 w-3 fill-current" /> Parar
@@ -381,7 +380,7 @@ export default function TutorVoz({ materialId, summaryText, section, selection }
                           <motion.button
                             type="button"
                             onClick={() => tutor.reset()}
-                            className="absolute right-0 rounded-full px-2 py-1.5 text-xs text-slate-500 dark:text-zinc-400"
+                            className="absolute right-0 flex h-11 w-11 items-center justify-center rounded-full text-xs text-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-zinc-400"
                             aria-label="Limpar conversa"
                             {...interactiveMotion}
                           >
@@ -447,7 +446,7 @@ function IconButton({
       disabled={disabled}
       whileTap={whileTap}
       whileHover={whileHover}
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-900/5 hover:text-slate-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-900/5 hover:text-slate-800 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
     >
       {children}
     </motion.button>

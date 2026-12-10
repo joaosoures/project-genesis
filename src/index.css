@@ -427,6 +427,10 @@ html, body, * {
   .animate-smoke { animation: smoke 0.7s ease-out forwards; }
   .tutor-chunk { animation: tutor-chunk-in 160ms ease-out both; }
   .tutor-caret { animation: tutor-caret 900ms steps(1) infinite; }
+  .tutor-conversation-fade {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, black 16px);
+    mask-image: linear-gradient(to bottom, transparent, black 16px);
+  }
 }
 
 @keyframes tutor-chunk-in {
