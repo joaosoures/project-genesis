@@ -1,25 +1,24 @@
+export interface SpeechResult {
+  payload: Blob | Response;
+  release?: () => void;
+}
+
 export interface AudioQueueOptions {
   signal: AbortSignal;
-  /** Se a voz estiver desligada, nenhuma frase é sintetizada. */
   enabled: () => boolean;
-  /** Busca o áudio de uma frase. Começa assim que a frase entra na fila. */
-  fetchSpeech: (text: string) => Promise<Blob>;
+  fetchSpeech: (text: string, stream: boolean) => Promise<SpeechResult>;
   onPlaying?: () => void;
-  /** Chamado quando não há mais nada para tocar e não virá mais nada. */
   onIdle?: () => void;
 }
 
-/**
- * Fila de áudio frase a frase.
- * As requisições disparam em paralelo assim que a frase chega,
- * mas a reprodução segue a ordem. Assim a voz começa cedo e não embaralha.
- */
 export class AudioQueue {
-  private pending: Promise<string | null>[] = [];
+  private pending: Promise<SpeechResult>[] = [];
   private playing = false;
   private closed = false;
   private stopped = false;
   private current: HTMLAudioElement | null = null;
+  private hasPlayed = false;
+  private streamRequested = false;
 
   constructor(private opts: AudioQueueOptions) {
     opts.signal.addEventListener("abort", () => this.stop());
@@ -27,15 +26,12 @@ export class AudioQueue {
 
   enqueue(text: string) {
     if (this.stopped || this.closed || !this.opts.enabled() || !text.trim()) return;
-    const url = this.opts
-      .fetchSpeech(text)
-      .then((blob) => URL.createObjectURL(blob))
-      .catch(() => null);
-    this.pending.push(url);
+    const stream = !this.hasPlayed && !this.streamRequested && typeof MediaSource !== "undefined" && MediaSource.isTypeSupported("audio/mpeg");
+    if (stream) this.streamRequested = true;
+    this.pending.push(this.opts.fetchSpeech(text, stream).catch(() => ({ payload: new Blob() })));
     if (!this.playing) void this.drain();
   }
 
-  /** Nenhuma frase nova virá. Dispara onIdle quando a fila esvaziar. */
   finish() {
     this.closed = true;
     if (!this.playing && this.pending.length === 0) this.opts.onIdle?.();
@@ -52,28 +48,89 @@ export class AudioQueue {
   private async drain() {
     this.playing = true;
     while (!this.stopped && this.pending.length > 0) {
-      const url = await this.pending.shift()!;
-      if (this.stopped) break;
-      if (!url) continue;
-      this.opts.onPlaying?.();
-      await this.play(url);
+      const speech = await this.pending.shift()!;
+      if (this.stopped) {
+        speech.release?.();
+        break;
+      }
+      this.hasPlayed = true;
+      try {
+        const result = speech.payload;
+        if (result instanceof Response && result.body && typeof MediaSource !== "undefined" && MediaSource.isTypeSupported("audio/mpeg")) {
+          const fallback = result.clone();
+          try { await this.playStream(result); }
+          catch { if (!this.stopped) await this.playBlob(await fallback.blob()); }
+        } else {
+          const blob = result instanceof Response ? await result.blob() : result;
+          await this.playBlob(blob);
+        }
+      } finally {
+        speech.release?.();
+      }
     }
     this.playing = false;
     if (!this.stopped && this.closed) this.opts.onIdle?.();
   }
 
-  private play(url: string) {
+  private playBlob(blob: Blob) {
+    return this.playUrl(URL.createObjectURL(blob), true);
+  }
+
+  private async playStream(response: Response) {
+    const mediaSource = new MediaSource();
+    const url = URL.createObjectURL(mediaSource);
+    const audio = new Audio(url);
+    this.current = audio;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let streamDone = false;
+        let audioEnded = false;
+        const finish = () => { if (streamDone && audioEnded) resolve(); };
+        mediaSource.addEventListener("sourceopen", () => {
+          const source = mediaSource.addSourceBuffer("audio/mpeg");
+          const reader = response.body!.getReader();
+          let started = false;
+          const appendNext = () => {
+            if (this.stopped) { void reader.cancel(); resolve(); return; }
+            void reader.read().then(({ done, value }) => {
+              if (done) {
+                if (mediaSource.readyState === "open") mediaSource.endOfStream();
+                streamDone = true;
+                finish();
+                return;
+              }
+              source.addEventListener("updateend", appendNext, { once: true });
+              source.appendBuffer(value);
+              if (!started) {
+                started = true;
+                audio.play().then(() => this.opts.onPlaying?.()).catch(reject);
+              }
+            }).catch(reject);
+          };
+          appendNext();
+        }, { once: true });
+        audio.onerror = () => reject(new Error("audio"));
+        audio.onended = () => { audioEnded = true; finish(); };
+      });
+    } finally {
+      audio.pause();
+      if (this.current === audio) this.current = null;
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private playUrl(url: string, revoke: boolean) {
     return new Promise<void>((resolve) => {
       const audio = new Audio(url);
       this.current = audio;
       const done = () => {
-        URL.revokeObjectURL(url);
+        if (revoke) URL.revokeObjectURL(url);
         if (this.current === audio) this.current = null;
         resolve();
       };
       audio.onended = done;
       audio.onerror = done;
-      audio.play().catch(done);
+      audio.play().then(() => this.opts.onPlaying?.()).catch(done);
     });
   }
 }

@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
-import { AudioQueue } from "./audioQueue";
+import { AudioQueue, type SpeechResult } from "./audioQueue";
 import { cleanForDisplay, extractImageQueries, takeSentences } from "./sentenceChunker";
 import { MedicalImage, searchMedicalImage } from "./medicalImage";
+import { mark, report, resetMarks } from "./perf";
 
 export type TutorStatus = "idle" | "listening" | "thinking" | "speaking";
 
@@ -14,49 +15,85 @@ export interface TutorMessage {
 }
 
 export interface TutorContext {
-  summaryText: string;   // resumo já sanitizado (texto puro)
-  section: string;       // título que o aluno está lendo
-  selection: string;     // trecho selecionado
+  summaryText: string;
+  section: string;
+  selection: string;
   voiceOn: boolean;
 }
 
+interface CachedConversation {
+  messages: TutorMessage[];
+  history: { role: "user" | "assistant"; content: string }[];
+}
+
+const conversations = new Map<string, CachedConversation>();
 const FN_BASE = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1`;
 const ANON_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";
 const MAX_HISTORY = 12;
-
 const uid = () => Math.random().toString(36).slice(2, 10);
 
-async function authHeaders(): Promise<Record<string, string>> {
-  const { data } = await supabase.auth.getSession();
-  return {
-    Authorization: `Bearer ${data.session?.access_token ?? ""}`,
-    apikey: ANON_KEY,
+function createLimiter(max: number) {
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  return async function acquire(): Promise<() => void> {
+    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active--;
+      waiting.shift()?.();
+    };
   };
 }
 
-/**
- * Sessão do tutor: microfone, transcrição, streaming da resposta e voz.
- * Fala do aluno interrompe a voz e a resposta anterior na hora (barge-in).
- */
-export function useTutorSession(getContext: () => TutorContext) {
-  const [messages, setMessages] = useState<TutorMessage[]>([]);
+const acquireTts = createLimiter(3);
+
+export function unlockAudio(ctx: AudioContext) {
+  const buffer = ctx.createBuffer(1, 1, 22050);
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(ctx.destination);
+  source.start(0);
+  return ctx.resume();
+}
+
+export function useTutorSession(getContext: () => TutorContext, materialId: string) {
+  const cached = conversations.get(materialId);
+  const [messages, setMessages] = useState<TutorMessage[]>(cached?.messages ?? []);
   const [status, setStatus] = useState<TutorStatus>("idle");
   const [error, setError] = useState<string | null>(null);
-
   const abortRef = useRef<AbortController | null>(null);
   const queueRef = useRef<AudioQueue | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const chunksRef = useRef<Blob[]>([]);
-  const historyRef = useRef<{ role: "user" | "assistant"; content: string }[]>([]);
-  /** Analyser do microfone, lido pelo componente para animar as ondas. */
+  const historyRef = useRef<CachedConversation["history"]>(cached?.history ?? []);
+  const tokenRef = useRef<string | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
 
-  const patchMessage = (id: string, patch: (m: TutorMessage) => TutorMessage) =>
-    setMessages((list) => list.map((m) => (m.id === id ? patch(m) : m)));
+  const updateMessages = (update: (list: TutorMessage[]) => TutorMessage[]) => {
+    const current = conversations.get(materialId)?.messages ?? messages;
+    const next = update(current);
+    conversations.set(materialId, { ...(conversations.get(materialId) ?? { history: historyRef.current, messages: [] }), messages: next });
+    setMessages(next);
+  };
 
-  /** Para a voz e a geração em andamento. */
+  useEffect(() => {
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => { tokenRef.current = session?.access_token ?? null; });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  const authHeaders = async (): Promise<Record<string, string>> => {
+    if (!tokenRef.current) {
+      const { data } = await supabase.auth.getSession();
+      tokenRef.current = data.session?.access_token ?? null;
+    }
+    return { Authorization: `Bearer ${tokenRef.current ?? ""}`, apikey: ANON_KEY };
+  };
+
   const stopAll = () => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -64,69 +101,66 @@ export function useTutorSession(getContext: () => TutorContext) {
     queueRef.current = null;
   };
 
-  const releaseMic = () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
+  const releaseWarmup = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
+    analyserRef.current = null;
     void audioCtxRef.current?.close();
     audioCtxRef.current = null;
-    analyserRef.current = null;
-    recorderRef.current = null;
+  };
+
+  const warmUp = async () => {
+    if (!audioCtxRef.current) {
+      audioCtxRef.current = new AudioContext();
+      void unlockAudio(audioCtxRef.current).catch(() => undefined);
+    }
+    if (!streamRef.current && navigator.mediaDevices?.getUserMedia) {
+      void navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then((stream) => {
+        if (audioCtxRef.current) streamRef.current = stream;
+        else stream.getTracks().forEach((track) => track.stop());
+      }).catch(() => undefined);
+    }
+    const headers = await authHeaders();
+    void Promise.all(["tutor-chat", "tutor-stt", "tutor-tts"].map((name) =>
+      fetch(`${FN_BASE}/${name}`, { method: "OPTIONS", headers }).catch(() => undefined),
+    ));
   };
 
   const startListening = async () => {
     setError(null);
-    stopAll(); // barge-in: a fala do aluno tem prioridade
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError("Seu navegador não permite usar o microfone.");
-      return;
-    }
+    stopAll();
+    if (!navigator.mediaDevices?.getUserMedia) { setError("Seu navegador não permite usar o microfone."); return; }
+    if (audioCtxRef.current?.state === "suspended") await audioCtxRef.current.resume().catch(() => undefined);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
-      });
+      const stream = streamRef.current ?? await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       streamRef.current = stream;
-
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : undefined;
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : undefined;
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       chunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
+      recorder.ondataavailable = (event) => { if (event.data.size > 0) chunksRef.current.push(event.data); };
       recorder.start(250);
       recorderRef.current = recorder;
-
-      const ctx = new AudioContext();
+      const ctx = audioCtxRef.current ?? new AudioContext();
       audioCtxRef.current = ctx;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 128;
       ctx.createMediaStreamSource(stream).connect(analyser);
       analyserRef.current = analyser;
-
       setStatus("listening");
     } catch {
-      releaseMic();
       setError("Não consegui acessar o microfone. Verifique a permissão do navegador.");
       setStatus("idle");
     }
   };
 
-  /** Encerra a gravação. Com cancel = true, descarta o áudio. */
   const stopListening = (cancel = false) => {
     const recorder = recorderRef.current;
-    if (!recorder || recorder.state === "inactive") {
-      releaseMic();
-      setStatus("idle");
-      return;
-    }
+    if (!recorder || recorder.state === "inactive") { setStatus("idle"); return; }
     recorder.onstop = async () => {
       const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
-      releaseMic();
-      if (cancel) {
-        setStatus("idle");
-        return;
-      }
+      recorderRef.current = null;
+      if (cancel) { setStatus("idle"); return; }
+      mark("mic_stop");
       await transcribeAndAsk(blob);
     };
     recorder.stop();
@@ -137,19 +171,12 @@ export function useTutorSession(getContext: () => TutorContext) {
     try {
       const form = new FormData();
       form.append("audio", blob, "fala.webm");
-      const res = await fetch(`${FN_BASE}/tutor-stt`, {
-        method: "POST",
-        headers: await authHeaders(),
-        body: form,
-      });
+      const res = await fetch(`${FN_BASE}/tutor-stt`, { method: "POST", headers: await authHeaders(), body: form });
       if (!res.ok) throw new Error("Não consegui entender o áudio. Tente de novo.");
       const { text } = (await res.json()) as { text?: string };
+      mark("stt_done");
       const clean = (text ?? "").trim();
-      if (!clean) {
-        setStatus("idle");
-        setError("Não ouvi nada. Tente falar de novo.");
-        return;
-      }
+      if (!clean) { setStatus("idle"); setError("Não ouvi nada. Tente falar de novo."); return; }
       await ask(clean);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Falha ao transcrever.");
@@ -157,7 +184,6 @@ export function useTutorSession(getContext: () => TutorContext) {
     }
   };
 
-  /** Envia um texto (digitado ou transcrito) e transmite a resposta. */
   const sendText = async (text: string) => {
     const clean = text.trim();
     if (!clean) return;
@@ -165,80 +191,80 @@ export function useTutorSession(getContext: () => TutorContext) {
     await ask(clean);
   };
 
-  const fetchSpeech = (signal: AbortSignal) => async (text: string) => {
-    const res = await fetch(`${FN_BASE}/tutor-tts`, {
-      method: "POST",
-      headers: { ...(await authHeaders()), "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-      signal,
-    });
-    if (!res.ok) throw new Error("tts");
-    return res.blob();
+  const fetchSpeech = (signal: AbortSignal) => async (text: string, stream: boolean): Promise<SpeechResult> => {
+    const release = await acquireTts();
+    try {
+      const res = await fetch(`${FN_BASE}/tutor-tts`, {
+        method: "POST",
+        headers: { ...(await authHeaders()), "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+        signal,
+      });
+      if (!res.ok) throw new Error("tts");
+      if (stream) return { payload: res, release };
+      const payload = await res.blob();
+      release();
+      return { payload };
+    } catch (e) {
+      release();
+      throw e;
+    }
   };
 
+  const patchMessage = (id: string, patch: (message: TutorMessage) => TutorMessage) =>
+    updateMessages((list) => list.map((message) => message.id === id ? patch(message) : message));
+
   const attachImage = (botId: string, query: string, signal: AbortSignal) => {
-    searchMedicalImage(query, signal)
-      .then((img) => {
-        if (img) patchMessage(botId, (m) => ({ ...m, images: [...m.images, img] }));
-      })
-      .catch(() => {
-        /* imagem é opcional: falha silenciosa */
-      });
+    searchMedicalImage(query, signal).then((img) => {
+      if (img) patchMessage(botId, (message) => ({ ...message, images: [...message.images, img] }));
+    }).catch(() => undefined);
   };
 
   const ask = async (userText: string) => {
     stopAll();
     const ctx = getContext();
     const botId = uid();
-
-    setMessages((list) => [
-      ...list,
+    updateMessages((list) => [...list,
       { id: uid(), role: "user", text: userText, images: [] },
       { id: botId, role: "assistant", text: "", images: [] },
     ]);
-    historyRef.current = [...historyRef.current, { role: "user", content: userText }].slice(-MAX_HISTORY);
+    historyRef.current = [...historyRef.current, { role: "user" as const, content: userText }].slice(-MAX_HISTORY);
+    conversations.set(materialId, { messages: conversations.get(materialId)?.messages ?? messages, history: historyRef.current });
 
+    resetMarks();
     const controller = new AbortController();
     abortRef.current = controller;
     const queue = new AudioQueue({
       signal: controller.signal,
       enabled: () => getContext().voiceOn,
       fetchSpeech: fetchSpeech(controller.signal),
-      onPlaying: () => setStatus("speaking"),
-      onIdle: () => {
-        if (!controller.signal.aborted) setStatus("idle");
-      },
+      onPlaying: () => { if (!performance.getEntriesByName("tutor:first_audio", "mark").length) mark("first_audio"); setStatus("speaking"); },
+      onIdle: () => { if (!controller.signal.aborted) { setStatus("idle"); report(); } },
     });
     queueRef.current = queue;
     setStatus("thinking");
 
     let full = "";
     let pending = "";
+    let firstToken = true;
+    let firstSentence = true;
     const imagesRequested = new Set<string>();
 
     try {
       const res = await fetch(`${FN_BASE}/tutor-chat`, {
         method: "POST",
         headers: { ...(await authHeaders()), "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: historyRef.current,
-          summary: ctx.summaryText,
-          currentSection: ctx.section,
-          selectedText: ctx.selection,
-        }),
+        body: JSON.stringify({ messages: historyRef.current, summary: ctx.summaryText, currentSection: ctx.section, selectedText: ctx.selection }),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) throw new Error("O tutor não respondeu. Tente de novo.");
-
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let sse = "";
-
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
         sse += decoder.decode(value, { stream: true });
-
         let newline: number;
         while ((newline = sse.indexOf("\n")) >= 0) {
           const line = sse.slice(0, newline).trim();
@@ -246,62 +272,46 @@ export function useTutorSession(getContext: () => TutorContext) {
           if (!line.startsWith("data:")) continue;
           const payload = line.slice(5).trim();
           if (!payload || payload === "[DONE]") continue;
-
           let delta = "";
-          try {
-            delta = JSON.parse(payload).choices?.[0]?.delta?.content ?? "";
-          } catch {
-            continue;
-          }
+          try { delta = JSON.parse(payload).choices?.[0]?.delta?.content ?? ""; } catch { continue; }
           if (!delta) continue;
-
+          if (firstToken) { mark("first_token"); firstToken = false; }
           full += delta;
           pending += delta;
-          patchMessage(botId, (m) => ({ ...m, text: cleanForDisplay(full) }));
-
-          const chunk = takeSentences(pending);
+          patchMessage(botId, (message) => ({ ...message, text: cleanForDisplay(full) }));
+          const chunk = takeSentences(pending, firstSentence);
           pending = chunk.rest;
-          chunk.sentences.forEach((s) => queue.enqueue(s));
-
-          for (const q of extractImageQueries(full)) {
-            if (!imagesRequested.has(q)) {
-              imagesRequested.add(q);
-              attachImage(botId, q, controller.signal);
-            }
+          if (chunk.sentences.length) {
+            if (firstSentence) { mark("first_sentence"); firstSentence = false; }
+            chunk.sentences.forEach((sentence) => queue.enqueue(sentence));
+          }
+          for (const query of extractImageQueries(full)) {
+            if (!imagesRequested.has(query)) { imagesRequested.add(query); attachImage(botId, query, controller.signal); }
           }
         }
       }
-
-      const tail = takeSentences(pending, true);
-      tail.sentences.forEach((s) => queue.enqueue(s));
-      historyRef.current = [...historyRef.current, { role: "assistant", content: full }].slice(-MAX_HISTORY);
+      const tail = takeSentences(pending, firstSentence, true);
+      if (tail.sentences.length && firstSentence) mark("first_sentence");
+      tail.sentences.forEach((sentence) => queue.enqueue(sentence));
+      historyRef.current = [...historyRef.current, { role: "assistant" as const, content: full }].slice(-MAX_HISTORY);
+      conversations.set(materialId, { messages: conversations.get(materialId)?.messages ?? messages, history: historyRef.current });
       queue.finish();
     } catch (e) {
-      if (controller.signal.aborted) return; // interrompido pelo aluno: silêncio
+      if (controller.signal.aborted) return;
       setError(e instanceof Error ? e.message : "Algo deu errado.");
       setStatus("idle");
     }
   };
 
-  /** Para tudo e limpa a conversa. */
   const reset = () => {
     stopAll();
     stopListening(true);
     historyRef.current = [];
+    conversations.delete(materialId);
     setMessages([]);
     setError(null);
     setStatus("idle");
   };
 
-  return {
-    messages,
-    status,
-    error,
-    analyserRef,
-    startListening,
-    stopListening,
-    sendText,
-    stopAll,
-    reset,
-  };
+  return { messages, status, error, analyserRef, startListening, stopListening, sendText, stopAll, reset, warmUp, releaseWarmup };
 }

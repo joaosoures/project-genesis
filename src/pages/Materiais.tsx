@@ -1380,6 +1380,7 @@ export default function Materiais() {
               <Suspense fallback={null}>
                 <TutorVoz
                   key={previewMaterial.id}
+                  materialId={previewMaterial.id}
                   summaryText={summaryText}
                   section={tutorCtx.section ?? ""}
                   selection={tutorCtx.selection ?? ""}

@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { TutorContext, useTutorSession } from "@/lib/tutor/useTutorSession";
 
 interface TutorVozProps {
+  materialId: string;
   /** Resumo já convertido em texto puro (sanitizeHtmlToCleanText). */
   summaryText: string;
   /** Título da seção que o aluno está lendo agora. */
@@ -26,7 +27,7 @@ const STATUS_LABEL = {
   speaking: "Falando…",
 } as const;
 
-export default function TutorVoz({ summaryText, section, selection }: TutorVozProps) {
+export default function TutorVoz({ materialId, summaryText, section, selection }: TutorVozProps) {
   const [open, setOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [voiceOn, setVoiceOn] = useState(true);
@@ -37,8 +38,12 @@ export default function TutorVoz({ summaryText, section, selection }: TutorVozPr
   const ctxRef = useRef<TutorContext>({ summaryText, section, selection, voiceOn });
   ctxRef.current = { summaryText, section, selection, voiceOn };
 
-  const tutor = useTutorSession(() => ctxRef.current);
+  const tutor = useTutorSession(() => ctxRef.current, materialId);
   const reduceMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (open) void tutor.warmUp();
+  }, [open]);
 
   const dragControls = useDragControls();
   const constraintsRef = useRef<HTMLDivElement>(null);
@@ -49,7 +54,10 @@ export default function TutorVoz({ summaryText, section, selection }: TutorVozPr
   }, [tutor.messages]);
 
   // Fecha a sessão de áudio ao desmontar a página
-  useEffect(() => () => tutor.reset(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {
+    tutor.reset();
+    tutor.releaseWarmup();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const listening = tutor.status === "listening";
   const isEmpty = tutor.messages.length === 0;
@@ -146,7 +154,7 @@ export default function TutorVoz({ summaryText, section, selection }: TutorVozPr
                 <IconButton label={minimized ? "Expandir" : "Minimizar"} onClick={() => setMinimized((m) => !m)}>
                   {minimized ? <Maximize2 className="h-4 w-4" /> : <Minus className="h-4 w-4" />}
                 </IconButton>
-                <IconButton label="Fechar" onClick={() => { tutor.stopAll(); setOpen(false); }}>
+                <IconButton label="Fechar" onClick={() => { tutor.stopAll(); tutor.releaseWarmup(); setOpen(false); }}>
                   <X className="h-4 w-4" />
                 </IconButton>
               </div>
