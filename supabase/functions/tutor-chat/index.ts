@@ -54,7 +54,7 @@ serve(async (req) => {
         model: MODELS.llm,
         stream: true,
         provider: { sort: "latency" },
-        temperature: 0.5,
+        temperature: 0.8, // mais variação de vocabulário; o conteúdo segue preso ao resumo
         max_tokens: 700,
         messages: [{ role: "system", content: system }, ...messages],
       }),
